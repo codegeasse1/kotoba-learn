@@ -149,7 +149,7 @@ class Speaker(context: Context) {
      * Downloads and plays [text] from the network TTS service. Used only when the
      * on-device voice can't speak [lang]; requires an internet connection.
      */
-    private fun speakOnline(text: String, lang: String) {
+    private fun speakOnline(text: String, lang: String, activeRate: Float = rate) {
         val code = localeFor(lang).substringBefore('-')
         val url = "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=" +
             code + "&q=" + URLEncoder.encode(text, "UTF-8")
@@ -200,7 +200,7 @@ class Speaker(context: Context) {
                     mp.setDataSource(downloaded.absolutePath)
                     mp.setOnPreparedListener { player ->
                         try {
-                            player.playbackParams = player.playbackParams.setSpeed(rate)
+                            player.playbackParams = player.playbackParams.setSpeed(activeRate)
                         } catch (_: Exception) {
                         }
                         player.start()
@@ -219,8 +219,9 @@ class Speaker(context: Context) {
         }.start()
     }
 
-    fun speak(text: String, lang: String) {
+    fun speak(text: String, lang: String, overrideRate: Float? = null) {
         if (text.isBlank()) return
+        val activeRate = overrideRate ?: rate
         val t = tts
         if (t == null || initFailed) {
             if (!warnedNoEngine) {
@@ -243,9 +244,9 @@ class Speaker(context: Context) {
             t.stop()
         } catch (_: Exception) {
         }
-        t.setSpeechRate(rate)
+        t.setSpeechRate(activeRate)
         if (!applyLanguage(t, lang)) {
-            speakOnline(text, lang)
+            speakOnline(text, lang, activeRate)
             return
         }
         speakSeq += 1

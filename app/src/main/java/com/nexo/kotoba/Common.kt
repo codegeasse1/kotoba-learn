@@ -15,6 +15,16 @@ fun speakIn(store: Store, speaker: Speaker, text: String, lang: String) {
     speaker.speak(text, lang)
 }
 
+/** Speak text slowly (0.60x) for listening comprehension without altering user's saved speed. */
+fun speakSlow(store: Store, speaker: Speaker, text: String, targetAudio: Boolean) {
+    speaker.speak(text, if (targetAudio) store.target else "en", overrideRate = 0.60f)
+}
+
+/** Speak text slowly (0.60x) in one explicit language. */
+fun speakSlowIn(speaker: Speaker, text: String, lang: String) {
+    speaker.speak(text, lang, overrideRate = 0.60f)
+}
+
 fun localeFor(code: String): String = when (code) {
     "ja" -> "ja-JP"
     "hi" -> "hi-IN"

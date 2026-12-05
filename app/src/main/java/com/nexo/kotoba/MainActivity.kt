@@ -9,17 +9,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MenuBook
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -36,9 +35,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-enum class Screen { HOME, LEARN, REVIEW, GRAMMAR, DICTIONARY, PROFILE }
+enum class Screen { HOME, LEARN, REVIEW, GRAMMAR, DICTIONARY }
 
 private data class Tab(val screen: Screen, val label: String, val filled: ImageVector, val outlined: ImageVector)
 
@@ -47,8 +47,7 @@ private val tabs = listOf(
     Tab(Screen.LEARN, "Learn", Icons.Filled.MenuBook, Icons.Outlined.MenuBook),
     Tab(Screen.REVIEW, "Review", Icons.Filled.Quiz, Icons.Outlined.Quiz),
     Tab(Screen.GRAMMAR, "Grammar", Icons.Filled.Translate, Icons.Outlined.Translate),
-    Tab(Screen.DICTIONARY, "Words", Icons.Filled.Search, Icons.Outlined.Search),
-    Tab(Screen.PROFILE, "Profile", Icons.Filled.Person, Icons.Outlined.Person)
+    Tab(Screen.DICTIONARY, "Words", Icons.Filled.Search, Icons.Outlined.Search)
 )
 
 class MainActivity : ComponentActivity() {
@@ -64,6 +63,7 @@ class MainActivity : ComponentActivity() {
         Gloss.attach(applicationContext)
         Gloss.ensure(store.nativeLang)
         Gloss.ensureTarget(store.target)
+        AiEngine.init(applicationContext)
         Thread { DictionaryData.init(applicationContext) }.start()
         Thread { Verbs.init(applicationContext) }.start()
         speaker = Speaker(applicationContext)
@@ -73,6 +73,11 @@ class MainActivity : ComponentActivity() {
                 Gloss.ensure(store.nativeLang)
                 Gloss.ensureTarget(store.target)
                 var screen by remember { mutableStateOf(Screen.HOME) }
+                var showProfile by remember { mutableStateOf(false) }
+                var showAiTutor by remember { mutableStateOf(false) }
+                var showModelManager by remember { mutableStateOf(false) }
+                var quickQuizWords by remember { mutableStateOf<List<Word>?>(null) }
+
                 val ctx = LocalContext.current
                 var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
                 LaunchedEffect(store.onboarded) {
@@ -80,49 +85,121 @@ class MainActivity : ComponentActivity() {
                     val info = Updater.check(ctx)
                     if (info != null && info.version != store.dismissedUpdate) updateInfo = info
                 }
-                BackHandler(enabled = screen != Screen.HOME) { screen = Screen.HOME }
+
+                BackHandler(enabled = showProfile || showAiTutor || quickQuizWords != null || screen != Screen.HOME) {
+                    when {
+                        quickQuizWords != null -> quickQuizWords = null
+                        showAiTutor -> showAiTutor = false
+                        showProfile -> showProfile = false
+                        else -> screen = Screen.HOME
+                    }
+                }
+
                 if (!store.onboarded) {
                     OnboardingDialog(store, onDone = { screen = Screen.HOME })
                 }
+
                 Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {
-                        NavigationBar {
-                            tabs.forEach { tab ->
-                                NavigationBarItem(
-                                    selected = screen == tab.screen,
-                                    onClick = { screen = tab.screen },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (screen == tab.screen) tab.filled else tab.outlined,
-                                            contentDescription = tab.label
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            tab.label,
-                                            fontSize = 10.sp,
-                                            fontWeight = if (screen == tab.screen) FontWeight.Bold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Clip
-                                        )
-                                    }
-                                )
+                        if (!showProfile && !showAiTutor && quickQuizWords == null) {
+                            NavigationBar(tonalElevation = 2.dp) {
+                                tabs.forEach { tab ->
+                                    NavigationBarItem(
+                                        selected = screen == tab.screen,
+                                        onClick = { screen = tab.screen },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (screen == tab.screen) tab.filled else tab.outlined,
+                                                contentDescription = tab.label
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                tab.label,
+                                                fontSize = 11.sp,
+                                                fontWeight = if (screen == tab.screen) FontWeight.Bold else FontWeight.Normal,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
                 ) { pad ->
                     val contentMod = Modifier.padding(pad)
                     key(store.nativeLang, store.target) {
-                        when (screen) {
-                            Screen.HOME -> HomeScreen(store, speaker, contentMod, onNav = { screen = it })
-                            Screen.LEARN -> LearnScreen(store, speaker, contentMod)
-                            Screen.REVIEW -> ReviewScreen(store, speaker, contentMod)
-                            Screen.GRAMMAR -> GrammarScreen(store, speaker, contentMod)
-                            Screen.DICTIONARY -> WordsScreen(store, speaker, contentMod)
-                            Screen.PROFILE -> ProfileScreen(store, speaker, contentMod)
+                        when {
+                            quickQuizWords != null -> SmartQuizSession(
+                                title = "AI Quick Arena",
+                                words = quickQuizWords!!,
+                                targetLang = store.target,
+                                store = store,
+                                speaker = speaker,
+                                modifier = contentMod,
+                                onClose = { quickQuizWords = null }
+                            )
+                            showAiTutor -> AiTutorScreen(
+                                store = store,
+                                speaker = speaker,
+                                onOpenModelManager = { showModelManager = true },
+                                modifier = contentMod,
+                                onClose = { showAiTutor = false }
+                            )
+                            showProfile -> ProfileScreen(
+                                store = store,
+                                speaker = speaker,
+                                onOpenModelManager = { showModelManager = true },
+                                modifier = contentMod,
+                                onClose = { showProfile = false }
+                            )
+                            else -> when (screen) {
+                                Screen.HOME -> HomeScreen(
+                                    store = store,
+                                    speaker = speaker,
+                                    modifier = contentMod,
+                                    onNav = { screen = it },
+                                    onOpenAiTutor = { showAiTutor = true },
+                                    onOpenModelManager = { showModelManager = true },
+                                    onOpenProfile = { showProfile = true },
+                                    onStartQuickQuiz = { pool -> quickQuizWords = pool }
+                                )
+                                Screen.LEARN -> LearnScreen(
+                                    store = store,
+                                    speaker = speaker,
+                                    modifier = contentMod,
+                                    onOpenAiTutor = { showAiTutor = true }
+                                )
+                                Screen.REVIEW -> ReviewScreen(
+                                    store = store,
+                                    speaker = speaker,
+                                    modifier = contentMod
+                                )
+                                Screen.GRAMMAR -> GrammarScreen(
+                                    store = store,
+                                    speaker = speaker,
+                                    modifier = contentMod,
+                                    onOpenAiTutor = { showAiTutor = true }
+                                )
+                                Screen.DICTIONARY -> WordsScreen(
+                                    store = store,
+                                    speaker = speaker,
+                                    modifier = contentMod
+                                )
+                            }
                         }
                     }
                 }
+
+                if (showModelManager) {
+                    ModelManagerSheet(
+                        store = store,
+                        onDismiss = { showModelManager = false }
+                    )
+                }
+
                 updateInfo?.let { info ->
                     UpdateAvailableDialog(
                         info = info,

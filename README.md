@@ -1,8 +1,8 @@
-# Kotoba
+# Kotoba Studio (v2.0)
 
-**Learn any language — explained in yours.**
+**Learn any language — explained in yours, powered by optional On-Device AI.**
 
-Kotoba is a free, offline-first language-learning Android app. Pick the language you speak (12 supported) and the language you want to learn (also 12), and the entire curriculum — vocabulary, example sentences, grammar patterns and roleplay conversations — is taught with meanings and explanations **in your own language**. Japanese and English are hand-authored; the other tracks are built on the fly from the English course through bundled offline gloss tables, so no track ever falls back to a language you don't read.
+Kotoba is a free, offline-first language-learning Android app. Pick the language you speak (12 supported) and the language you want to learn (also 12), and optionally download a compact **138–230 MB GGUF AI model** once inside the app (no API keys, 100% offline!) for fresh examples, dynamic quizzes, live AI roleplay chat, custom topic lessons, and sentence coaching.
 
 Built on well-established language-learning research:
 

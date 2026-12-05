@@ -1,10 +1,11 @@
 package com.nexo.kotoba
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,21 +23,22 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -49,16 +51,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import kotlin.math.min
 
 @Composable
@@ -87,7 +93,16 @@ fun LessonExplore(
             onNavigate = { openIndex = it },
             onClose = { openIndex = null }
         )
-        openQuiz -> LessonFlow(store, speaker, lesson, modifier, onClose = { openQuiz = false })
+        openQuiz -> SmartQuizSession(
+            title = lesson.title,
+            words = lesson.words,
+            targetLang = lesson.lang,
+            store = store,
+            speaker = speaker,
+            lessonIdToComplete = lesson.id,
+            modifier = modifier,
+            onClose = { openQuiz = false }
+        )
         else -> Column(
             modifier = modifier
                 .fillMaxSize()
@@ -117,20 +132,23 @@ fun LessonExplore(
             }
             Spacer(Modifier.height(12.dp))
 
-            when (mode) {
-                0 -> FlashcardBrowse(store, speaker, lesson, onStartQuiz = { openQuiz = true })
-                1 -> WordListBrowser(store, speaker, lesson, onOpen = { openIndex = it })
-                else -> WordGridBrowser(store, speaker, lesson, onOpen = { openIndex = it })
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (mode) {
+                    0 -> FlashcardBrowse(store, speaker, lesson, onStartQuiz = { openQuiz = true })
+                    1 -> WordListBrowser(store, speaker, lesson, onOpen = { openIndex = it })
+                    else -> WordGridBrowser(store, speaker, lesson, onOpen = { openIndex = it })
+                }
             }
 
             Spacer(Modifier.height(10.dp))
             Button(
                 onClick = { openQuiz = true },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
             ) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text("Start quiz")
+                Text("Start Smart Quiz")
             }
             Spacer(Modifier.height(16.dp))
         }
@@ -586,7 +604,6 @@ private fun WordDetail(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ExampleSheet(
     word: Word,
@@ -595,14 +612,55 @@ private fun ExampleSheet(
     lang: String = "en",
     onDismiss: () -> Unit
 ) {
+    WordExampleAiSheet(word = word, store = store, speaker = speaker, lang = lang, onDismiss = onDismiss)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WordExampleAiSheet(
+    word: Word,
+    store: Store,
+    speaker: Speaker,
+    lang: String = "en",
+    onDismiss: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val native = store.nativeLang
-    val lines = remember(word.id, lang, native) { Examples.exLines(word, lang, native) }
+    var lines by remember(word.id, lang, native) {
+        mutableStateOf(LinguisticEngine.richExamplesForWord(word, lang, native))
+    }
+    var tip by remember(word.id, lang, native) {
+        mutableStateOf(LinguisticEngine.usageTipFor(word, lang, native))
+    }
+    var fromAi by remember(word.id, lang, native) { mutableStateOf(false) }
+    var loadingAi by remember { mutableStateOf(false) }
+
+    val hasModel = remember { AiEngine.hasAnyDownloadedModel(ctx) && ModelManager.isArm64Supported() }
+    LaunchedEffect(word.id, lang, native) {
+        if (hasModel) {
+            loadingAi = true
+            val res = AiEngine.generateWordExamples(ctx, word, lang, native, store.aiModelId, bypassCache = false)
+            if (res.lines.isNotEmpty()) {
+                lines = res.lines
+                if (res.usageTip.isNotBlank()) tip = res.usageTip
+                fromAi = res.fromOnDeviceAi
+            }
+            loadingAi = false
+        }
+    }
+
+    val verbInfo = remember(word.en) { LinguisticEngine.findVerb(word.en) }
+    val kanjiInfo = remember(word.kanji, lang) {
+        if (lang == "ja") LinguisticEngine.kanjiBreakdown(word.kanji) else emptyList()
+    }
     val heading = when {
         lang == "en" -> word.en
         word.kana.isNotEmpty() -> word.kana
         else -> word.en
     }
     val targetName = nativeName(lang).substringAfter(' ')
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier
@@ -611,23 +669,112 @@ private fun ExampleSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
         ) {
-            Text(
-                heading,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                "${targetName} example sentences (${lines.size})",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(heading, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        "${word.glossFor(native)} · $targetName examples (${lines.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (fromAi) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer
+                    ) {
+                        Text(
+                            "✨ AI Fresh",
+                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+
+            // Verb Forms or Kanji Breakdown
+            verbInfo?.let { v ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                ) {
+                    Text(
+                        "Verb forms: ${v.base} · ${v.v2} · ${v.v3} · ${v.v4}" + if (v.irregular) " (irregular)" else "",
+                        Modifier.padding(10.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            if (kanjiInfo.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    kanjiInfo.take(4).forEach { k ->
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(k.kanji, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                Text(k.meaning, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (tip.isNotBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
+                ) {
+                    Text("💡 $tip", Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            Button(
+                onClick = {
+                    loadingAi = true
+                    scope.launch {
+                        val res = AiEngine.generateWordExamples(ctx, word, lang, native, store.aiModelId, bypassCache = true)
+                        if (res.lines.isNotEmpty()) {
+                            lines = res.lines
+                            if (res.usageTip.isNotBlank()) tip = res.usageTip
+                            fromAi = res.fromOnDeviceAi
+                        }
+                        loadingAi = false
+                    }
+                },
+                enabled = !loadingAi,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                if (loadingAi) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Generating fresh examples…")
+                } else {
+                    Icon(if (hasModel) Icons.Filled.AutoAwesome else Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (hasModel) "Generate New AI Examples" else "Shuffle Fresh Examples")
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+
             lines.forEach { ex ->
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 4.dp),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Column(
                         Modifier
@@ -635,7 +782,7 @@ private fun ExampleSheet(
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("\uD83D\uDCAC", fontSize = 14.sp)
+                            Text("💬", fontSize = 14.sp)
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 ex.text,

@@ -43,6 +43,12 @@ class Store(private val ctx: Context) {
     var speechRate by mutableStateOf(0.85f)
     var dailyNewLimit by mutableStateOf(20)
     var dismissedUpdate by mutableStateOf("")
+    var aiModelId by mutableStateOf("gemma3-270m")
+    var dailyGoalXp by mutableStateOf(50)
+    var todayXpCount by mutableStateOf(0)
+        private set
+    var todayXpDay by mutableStateOf(0L)
+        private set
 
     private val file: File = File(ctx.filesDir, "kotoba.json")
 
@@ -62,6 +68,17 @@ class Store(private val ctx: Context) {
             showTranslations = o.optBoolean("showTranslations", true)
             speechRate = o.optDouble("rate", 0.85).toFloat()
             dismissedUpdate = o.optString("dismissedUpdate", "")
+            aiModelId = o.optString("aiModelId", "gemma3-270m").ifBlank { "gemma3-270m" }
+            dailyGoalXp = o.optInt("dailyGoalXp", 50).coerceIn(10, 300)
+            val savedDay = o.optLong("todayXpDay", 0L)
+            val t = today()
+            if (savedDay == t) {
+                todayXpCount = o.optInt("todayXpCount", 0)
+                todayXpDay = savedDay
+            } else {
+                todayXpCount = 0
+                todayXpDay = t
+            }
             learnedKana = strSet(o, "kana")
             completedLessons = strSet(o, "lessons")
             val arr = o.optJSONArray("srs") ?: JSONArray()
@@ -102,6 +119,10 @@ class Store(private val ctx: Context) {
             o.put("showTranslations", showTranslations)
             o.put("rate", speechRate.toDouble())
             o.put("dismissedUpdate", dismissedUpdate)
+            o.put("aiModelId", aiModelId)
+            o.put("dailyGoalXp", dailyGoalXp)
+            o.put("todayXpCount", todayXpCount)
+            o.put("todayXpDay", todayXpDay)
             o.put("kana", JSONArray(learnedKana.toList()))
             o.put("lessons", JSONArray(completedLessons.toList()))
             val arr = JSONArray()
@@ -131,6 +152,21 @@ class Store(private val ctx: Context) {
 
     fun addXp(n: Int) {
         xp += n
+        val t = today()
+        if (todayXpDay != t) {
+            todayXpDay = t
+            todayXpCount = 0
+        }
+        todayXpCount += n
+        save()
+    }
+
+    fun todayXp(): Int = if (todayXpDay == today()) todayXpCount else 0
+
+    fun dailyGoalProgress(): Float = (todayXp().toFloat() / dailyGoalXp.coerceAtLeast(10)).coerceIn(0f, 1f)
+
+    fun setSelectedAiModel(id: String) {
+        aiModelId = id
         save()
     }
 

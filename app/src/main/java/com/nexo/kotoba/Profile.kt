@@ -1,5 +1,7 @@
 package com.nexo.kotoba
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,14 +11,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -24,6 +33,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,13 +49,28 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 @Composable
-fun ProfileScreen(store: Store, speaker: Speaker, modifier: Modifier = Modifier) {
+fun ProfileScreen(
+    store: Store,
+    speaker: Speaker,
+    onOpenModelManager: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    onClose: (() -> Unit)? = null
+) {
+    if (onClose != null) {
+        BackHandler(onBack = onClose)
+    }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val installedAi by ModelManager.installedIds.collectAsState()
     var showReset by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     var upToDate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var cacheCount by remember { mutableStateOf(AiEngine.cacheSizeCount()) }
+
+    LaunchedEffect(Unit) {
+        ModelManager.refreshInstalled(ctx)
+    }
 
     Column(
         modifier = modifier
@@ -52,13 +78,22 @@ fun ProfileScreen(store: Store, speaker: Speaker, modifier: Modifier = Modifier)
             .verticalScroll(rememberScrollState())
             .padding(20.dp)
     ) {
-        Text("Profile", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
-        Text(
-            "Your progress, stats and learning preferences.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(20.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onClose != null) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Text("Profile & Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    "Languages, Offline AI model, daily goal & progress.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.height(18.dp))
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -94,9 +129,90 @@ fun ProfileScreen(store: Store, speaker: Speaker, modifier: Modifier = Modifier)
                 }
             }
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
 
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        // On-Device Offline AI Model Manager Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+        ) {
+            Column(Modifier.padding(20.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Offline On-Device AI", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(6.dp))
+                val activeSpec = ModelManager.firstInstalledSpec(ctx, store.aiModelId)
+                Text(
+                    if (activeSpec != null) "Installed: ${activeSpec.name} (${activeSpec.sizeMb} MB) · Ready offline"
+                    else "No AI model downloaded yet. Download a tiny 138–230 MB model once for fresh examples, AI quizzes & tutor chat!",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = onOpenModelManager,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text(if (installedAi.isEmpty()) "Download Offline AI (138+ MB)" else "Manage AI Models")
+                }
+                if (cacheCount > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(
+                        onClick = {
+                            AiEngine.clearCache()
+                            cacheCount = 0
+                        },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text("Clear AI cache ($cacheCount items)")
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+
+        // Daily Goal Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(Modifier.padding(20.dp)) {
+                Text("Daily XP Goal", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Today: ${store.todayXp()} / ${store.dailyGoalXp} XP",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(30 to "Casual (30)", 50 to "Steady (50)", 100 to "Intense (100)").forEach { (xpGoal, label) ->
+                        FilterChip(
+                            selected = store.dailyGoalXp == xpGoal,
+                            onClick = {
+                                store.dailyGoalXp = xpGoal
+                                store.save()
+                            },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
             Column(Modifier.padding(20.dp)) {
                 Text("My native language", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
@@ -119,9 +235,14 @@ fun ProfileScreen(store: Store, speaker: Speaker, modifier: Modifier = Modifier)
                 }
             }
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
 
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
             Column(Modifier.padding(20.dp)) {
                 Text("I'm learning…", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
@@ -153,13 +274,13 @@ fun ProfileScreen(store: Store, speaker: Speaker, modifier: Modifier = Modifier)
                     title = "Show romaji (latin letters)",
                     subtitle = "Helpful at the start, hide it later to read real kana.",
                     checked = store.showRomaji,
-                    onCheckedChange = { store.showRomaji = it }
+                    onCheckedChange = { store.showRomaji = it; store.save() }
                 )
                 SettingSwitch(
                     title = "Show translations",
                     subtitle = "Turn off to learn purely from pictures and sound.",
                     checked = store.showTranslations,
-                    onCheckedChange = { store.showTranslations = it }
+                    onCheckedChange = { store.showTranslations = it; store.save() }
                 )
 
                 Spacer(Modifier.height(14.dp))
@@ -175,6 +296,7 @@ fun ProfileScreen(store: Store, speaker: Speaker, modifier: Modifier = Modifier)
                         store.speechRate = it
                         speaker.setRate(it)
                     },
+                    onValueChangeFinished = { store.save() },
                     valueRange = 0.5f..1.2f
                 )
                 Text(
@@ -184,7 +306,7 @@ fun ProfileScreen(store: Store, speaker: Speaker, modifier: Modifier = Modifier)
                 )
             }
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
 
         OutlinedButton(
             onClick = {
@@ -218,9 +340,9 @@ fun ProfileScreen(store: Store, speaker: Speaker, modifier: Modifier = Modifier)
         Text("About", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
         Text(
-            "Kotoba is a free, offline-first language-learning app. Learn Japanese, English, " +
-                "Spanish, Hindi and 8 more — with vocabulary, example sentences, grammar " +
-                "patterns and conversations explained in your own language.",
+            "Kotoba Studio is a free, offline-first AI language-learning app. Learn Japanese, English, " +
+                "Spanish, Hindi and 8 more — with on-device GGUF AI examples, dynamic quizzes, live tutor chat, " +
+                "240k+ dictionary and SM-2 spaced repetition.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

@@ -36,16 +36,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 
 @Composable
-fun GrammarScreen(store: Store, speaker: Speaker, modifier: Modifier = Modifier) {
+fun GrammarScreen(
+    store: Store,
+    speaker: Speaker,
+    modifier: Modifier = Modifier,
+    onOpenAiTutor: () -> Unit = {}
+) {
     var open by remember { mutableStateOf<Pattern?>(null) }
     var autoQuiz by remember { mutableStateOf(false) }
     var q by remember { mutableStateOf("") }
@@ -136,6 +144,14 @@ fun GrammarScreen(store: Store, speaker: Speaker, modifier: Modifier = Modifier)
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Text("🎯 Practice random grammar")
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onOpenAiTutor,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Text("✍️ Check my sentence with AI Coach")
                 }
                 Spacer(Modifier.height(14.dp))
             }
@@ -412,6 +428,10 @@ private fun PatternQuiz(
     var qi by remember { mutableStateOf(0) }
     var score by remember { mutableStateOf(0) }
     var picked by remember { mutableStateOf<String?>(null) }
+    var aiExplain by remember { mutableStateOf<String?>(null) }
+    var explaining by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     Column(
         modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
@@ -564,12 +584,36 @@ private fun PatternQuiz(
 
             Spacer(Modifier.height(10.dp))
             if (revealed) {
-                FilledIconButton(onClick = { speak(store, speaker, q.answer, p.lang != "en") }) {
-                    Icon(Icons.Filled.VolumeUp, contentDescription = "Hear")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilledIconButton(onClick = { speak(store, speaker, q.answer, p.lang != "en") }) {
+                        Icon(Icons.Filled.VolumeUp, contentDescription = "Hear")
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            explaining = true
+                            scope.launch {
+                                aiExplain = AiEngine.explainQuizAnswer(
+                                    ctx, q.prompt, q.answer, picked ?: "", p.lang, store.nativeLang, store.aiModelId
+                                )
+                                explaining = false
+                            }
+                        },
+                        enabled = !explaining
+                    ) {
+                        Text(if (explaining) "Thinking…" else "🤖 Explain why")
+                    }
+                }
+                aiExplain?.let { exp ->
+                    Spacer(Modifier.height(8.dp))
+                    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                        Text(exp, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = {
+                        aiExplain = null
                         if (qi < questions.size - 1) {
                             qi += 1
                             picked = null
