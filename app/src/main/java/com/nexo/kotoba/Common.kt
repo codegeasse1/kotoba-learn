@@ -133,3 +133,12 @@ fun languageLabel(code: String): String = when (code) {
     "en" -> "English"
     else -> nativeName(code).substringAfter(' ', nativeName(code))
 }
+
+/**
+ * All vocabulary words belonging to [lang], derived from lesson metadata so
+ * English words whose `Word.lang` defaulted to "ja" are grouped accurately.
+ */
+fun wordsForLanguage(lang: String): List<Word> = when (lang) {
+    "ja", "en" -> Data.allLessons.filter { it.lang == lang }.flatMap { it.words }
+    else -> TargetContent.words(lang)
+}

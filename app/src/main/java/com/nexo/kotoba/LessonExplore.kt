@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,7 +65,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 
 @Composable
@@ -627,27 +630,37 @@ fun WordExampleAiSheet(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val native = store.nativeLang
-    var lines by remember(word.id, lang, native) {
-        mutableStateOf(LinguisticEngine.richExamplesForWord(word, lang, native))
-    }
-    var tip by remember(word.id, lang, native) {
-        mutableStateOf(LinguisticEngine.usageTipFor(word, lang, native))
-    }
-    var fromAi by remember(word.id, lang, native) { mutableStateOf(false) }
-    var loadingAi by remember { mutableStateOf(false) }
+    val installedAi by ModelManager.installedIds.collectAsState()
+    val hasModel = installedAi.isNotEmpty() && ModelManager.isArm64Supported()
 
-    val hasModel = remember { AiEngine.hasAnyDownloadedModel(ctx) && ModelManager.isArm64Supported() }
-    LaunchedEffect(word.id, lang, native) {
+    var lines by remember(word.id, lang, native) {
+        mutableStateOf<List<Examples.ExLine>>(emptyList())
+    }
+    var tip by remember(word.id, lang, native) { mutableStateOf("") }
+    var fromAi by remember(word.id, lang, native) { mutableStateOf(false) }
+    var loadingAi by remember { mutableStateOf(true) }
+
+    LaunchedEffect(word.id, lang, native, hasModel) {
+        loadingAi = true
+        val offlineRes = withContext(Dispatchers.Default) {
+            runCatching {
+                LinguisticEngine.richExamplesForWord(word, lang, native) to
+                    LinguisticEngine.usageTipFor(word, lang, native)
+            }.getOrElse { emptyList<Examples.ExLine>() to "" }
+        }
+        lines = offlineRes.first
+        tip = offlineRes.second
         if (hasModel) {
-            loadingAi = true
-            val res = AiEngine.generateWordExamples(ctx, word, lang, native, store.aiModelId, bypassCache = false)
-            if (res.lines.isNotEmpty()) {
+            val res = runCatching {
+                AiEngine.generateWordExamples(ctx, word, lang, native, store.aiModelId, bypassCache = false)
+            }.getOrNull()
+            if (res != null && res.lines.isNotEmpty()) {
                 lines = res.lines
                 if (res.usageTip.isNotBlank()) tip = res.usageTip
                 fromAi = res.fromOnDeviceAi
             }
-            loadingAi = false
         }
+        loadingAi = false
     }
 
     val verbInfo = remember(word.en) { LinguisticEngine.findVerb(word.en) }

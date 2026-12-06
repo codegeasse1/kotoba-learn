@@ -51,27 +51,27 @@ object AiModelCatalog {
         AiModelSpec(
             id = "smollm2-135m",
             name = "SmolLM2 135M Compact",
-            badge = "138 MB · Fastest",
+            badge = "138 MB · Recommended",
             sizeMb = 138,
             expectedBytes = 144_811_360L,
             minRamGb = 2,
-            description = "Ultra-lightweight on-device AI model (8-bit quantized). Downloads fast and runs smoothly on almost any phone.",
-            strengths = "Fast English examples, quick quizzes & flashcards",
+            description = "Ultra-lightweight on-device AI model (8-bit quantized). Downloads fast and runs reliably on almost any phone.",
+            strengths = "Fast examples, dynamic quizzes & low RAM usage",
             url = "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf",
-            fileName = "SmolLM2-135M-Instruct-Q8_0.gguf"
+            fileName = "SmolLM2-135M-Instruct-Q8_0.gguf",
+            recommended = true
         ),
         AiModelSpec(
             id = "gemma3-270m",
             name = "Gemma 3 270M Multilingual",
-            badge = "230 MB · Recommended",
+            badge = "230 MB · Multilingual",
             sizeMb = 230,
             expectedBytes = 241_574_688L,
             minRamGb = 3,
             description = "Google's compact Gemma 3 Instruct model with 256k multilingual vocabulary. Great across Japanese, Hindi, Spanish, French, Arabic & more.",
             strengths = "All 12 languages, AI Tutor chat & nuanced explanations",
             url = "https://huggingface.co/bartowski/google_gemma-3-270m-it-GGUF/resolve/main/google_gemma-3-270m-it-Q4_0.gguf",
-            fileName = "google_gemma-3-270m-it-Q4_0.gguf",
-            recommended = true
+            fileName = "google_gemma-3-270m-it-Q4_0.gguf"
         ),
         AiModelSpec(
             id = "smollm2-360m",
@@ -130,6 +130,17 @@ object ModelManager {
             mi.totalMem / (1024.0 * 1024.0 * 1024.0)
         } catch (_: Exception) {
             4.0
+        }
+    }
+
+    fun availRamMb(ctx: Context): Long {
+        return try {
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val mi = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            mi.availMem / (1024L * 1024L)
+        } catch (_: Exception) {
+            1024L
         }
     }
 

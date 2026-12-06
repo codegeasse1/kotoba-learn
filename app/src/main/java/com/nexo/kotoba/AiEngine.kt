@@ -134,17 +134,23 @@ object AiEngine {
             }
 
             try {
+                val availMb = ModelManager.availRamMb(appCtx)
+                if (availMb < spec.sizeMb + 160L) {
+                    val msg = "Low free RAM (${availMb} MB free). Close other apps or pick SmolLM2 135M (138 MB)."
+                    lastError = msg
+                    _state.value = AiEngineState.Unavailable(msg)
+                    return@withLock false
+                }
                 model?.let {
                     runCatching { Llama.releaseModel(it) }
                     model = null
                     loadedModelId = null
                 }
                 _state.value = AiEngineState.Loading(spec.name)
-                val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-                val threads = if (cores >= 6) 4 else cores
+                val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
                 val cfg = LlamaConfig(
-                    contextSize = 1536,
-                    threads = threads,
+                    contextSize = 768,
+                    threads = cores,
                     gpuLayers = 0,
                     temperature = 0.65f,
                     topP = 0.9f,
@@ -226,47 +232,51 @@ object AiEngine {
         nativeLang: String,
         preferredModelId: String,
         bypassCache: Boolean = false
-    ): AiExampleResult {
-        val term = if (targetLang == "ja") word.kana.ifEmpty { word.en } else word.kana.ifEmpty { word.en }
-        val key = "${targetLang}|${nativeLang}|${word.id}|$term"
-        if (!bypassCache) {
-            synchronized(exampleCache) {
-                exampleCache[key]?.let { return it }
-            }
-        }
-
-        val targetName = languageLabel(targetLang)
-        val nativeName = languageLabel(nativeLang)
-        val topic = TOPICS.random()
-
-        val raw = completeRaw(
-            ctx = ctx,
-            preferredModelId = preferredModelId,
-            systemPrompt = "You are a practical $targetName teacher. Always follow the exact output format with no extra chatter.",
-            userPrompt = buildString {
-                append("Create 4 natural, varied everyday sentences in $targetName using \"$term\" (meaning: \"${word.en}\") set $topic.\n")
-                if (targetLang != nativeLang) {
-                    append("After each $targetName sentence, put ' | ' and its natural $nativeName translation.\n")
+    ): AiExampleResult = withContext(Dispatchers.Default) {
+        try {
+            val term = if (targetLang == "ja") word.kana.ifEmpty { word.en } else word.kana.ifEmpty { word.en }
+            val key = "${targetLang}|${nativeLang}|${word.id}|$term"
+            if (!bypassCache) {
+                synchronized(exampleCache) {
+                    exampleCache[key]?.let { return@withContext it }
                 }
-                append("On a final line starting with 'TIP: ', give one short 1-sentence usage tip in $nativeName.\n")
-                append("Format:\n1. <sentence> | <translation>\n2. <sentence> | <translation>\n3. <sentence> | <translation>\n4. <sentence> | <translation>\nTIP: <short tip>")
-            },
-            maxTokens = 240
-        )
-
-        if (!raw.isNullOrBlank()) {
-            val parsed = parseExampleLines(raw, targetLang, nativeLang)
-            if (parsed.first.size >= 2) {
-                val res = AiExampleResult(parsed.first, parsed.second, fromOnDeviceAi = true)
-                synchronized(exampleCache) { exampleCache[key] = res }
-                saveCacheToDisk()
-                return res
             }
+
+            val targetName = languageLabel(targetLang)
+            val nativeName = languageLabel(nativeLang)
+            val topic = TOPICS.random()
+
+            val raw = completeRaw(
+                ctx = ctx,
+                preferredModelId = preferredModelId,
+                systemPrompt = "You are a practical $targetName teacher. Always follow the exact output format with no extra chatter.",
+                userPrompt = buildString {
+                    append("Create 4 natural, varied everyday sentences in $targetName using \"$term\" (meaning: \"${word.en}\") set $topic.\n")
+                    if (targetLang != nativeLang) {
+                        append("After each $targetName sentence, put ' | ' and its natural $nativeName translation.\n")
+                    }
+                    append("On a final line starting with 'TIP: ', give one short 1-sentence usage tip in $nativeName.\n")
+                    append("Format:\n1. <sentence> | <translation>\n2. <sentence> | <translation>\n3. <sentence> | <translation>\n4. <sentence> | <translation>\nTIP: <short tip>")
+                },
+                maxTokens = 240
+            )
+
+            if (!raw.isNullOrBlank()) {
+                val parsed = parseExampleLines(raw, targetLang, nativeLang)
+                if (parsed.first.size >= 2) {
+                    val res = AiExampleResult(parsed.first, parsed.second, fromOnDeviceAi = true)
+                    synchronized(exampleCache) { exampleCache[key] = res }
+                    saveCacheToDisk()
+                    return@withContext res
+                }
+            }
+        } catch (t: Throwable) {
+            lastError = t.message
         }
 
         val fallback = LinguisticEngine.richExamplesForWord(word, targetLang, nativeLang, randomize = bypassCache)
         val tip = LinguisticEngine.usageTipFor(word, targetLang, nativeLang)
-        return AiExampleResult(fallback, tip, fromOnDeviceAi = false)
+        AiExampleResult(fallback, tip, fromOnDeviceAi = false)
     }
 
     suspend fun explainWordOrSentence(
@@ -277,44 +287,48 @@ object AiEngine {
         nativeLang: String,
         preferredModelId: String,
         bypassCache: Boolean = false
-    ): AiWordInsight {
+    ): AiWordInsight = withContext(Dispatchers.Default) {
         val cleanQ = query.trim()
-        val key = "ins|$targetLang|$nativeLang|$cleanQ"
-        if (!bypassCache) {
-            synchronized(insightCache) { insightCache[key]?.let { return it } }
-        }
-
-        val targetName = languageLabel(targetLang)
-        val nativeName = languageLabel(nativeLang)
-
-        val raw = completeRaw(
-            ctx = ctx,
-            preferredModelId = preferredModelId,
-            systemPrompt = "You are an expert bilingual $targetName-$nativeName dictionary and tutor. Be concise and accurate.",
-            userPrompt = buildString {
-                append("Explain \"$cleanQ\" ($targetName")
-                if (glossHint.isNotBlank()) append(", gloss: $glossHint")
-                append(") for a $nativeName speaker.\n")
-                append("Use these exact labels:\n")
-                append("MEANING: <1 clear sentence in $nativeName>\n")
-                append("NUANCE: <formality, register, or common mistake in 1 sentence>\n")
-                append("COLLOCATIONS: <3 short natural phrases with this word, comma-separated>\n")
-                append("EX1: <natural $targetName sentence> | <$nativeName translation>\n")
-                append("EX2: <natural $targetName sentence> | <$nativeName translation>\n")
-                append("EX3: <natural $targetName sentence> | <$nativeName translation>")
-            },
-            maxTokens = 280
-        )
-
-        if (!raw.isNullOrBlank()) {
-            val insight = parseInsight(raw, targetLang, nativeLang)
-            if (insight.examples.isNotEmpty() || insight.summary.isNotBlank()) {
-                synchronized(insightCache) { insightCache[key] = insight }
-                return insight
+        try {
+            val key = "ins|$targetLang|$nativeLang|$cleanQ"
+            if (!bypassCache) {
+                synchronized(insightCache) { insightCache[key]?.let { return@withContext it } }
             }
+
+            val targetName = languageLabel(targetLang)
+            val nativeName = languageLabel(nativeLang)
+
+            val raw = completeRaw(
+                ctx = ctx,
+                preferredModelId = preferredModelId,
+                systemPrompt = "You are an expert bilingual $targetName-$nativeName dictionary and tutor. Be concise and accurate.",
+                userPrompt = buildString {
+                    append("Explain \"$cleanQ\" ($targetName")
+                    if (glossHint.isNotBlank()) append(", gloss: $glossHint")
+                    append(") for a $nativeName speaker.\n")
+                    append("Use these exact labels:\n")
+                    append("MEANING: <1 clear sentence in $nativeName>\n")
+                    append("NUANCE: <formality, register, or common mistake in 1 sentence>\n")
+                    append("COLLOCATIONS: <3 short natural phrases with this word, comma-separated>\n")
+                    append("EX1: <natural $targetName sentence> | <$nativeName translation>\n")
+                    append("EX2: <natural $targetName sentence> | <$nativeName translation>\n")
+                    append("EX3: <natural $targetName sentence> | <$nativeName translation>")
+                },
+                maxTokens = 280
+            )
+
+            if (!raw.isNullOrBlank()) {
+                val insight = parseInsight(raw, targetLang, nativeLang)
+                if (insight.examples.isNotEmpty() || insight.summary.isNotBlank()) {
+                    synchronized(insightCache) { insightCache[key] = insight }
+                    return@withContext insight
+                }
+            }
+        } catch (t: Throwable) {
+            lastError = t.message
         }
 
-        return LinguisticEngine.buildOfflineInsight(cleanQ, glossHint, targetLang, nativeLang)
+        LinguisticEngine.buildOfflineInsight(cleanQ, glossHint, targetLang, nativeLang)
     }
 
     suspend fun generateAiCloze(
@@ -323,50 +337,54 @@ object AiEngine {
         targetLang: String,
         nativeLang: String,
         preferredModelId: String
-    ): AiClozeItem {
-        val term = if (targetLang == "ja") word.kana.ifEmpty { word.en } else word.kana.ifEmpty { word.en }
-        val targetName = languageLabel(targetLang)
-        val nativeName = languageLabel(nativeLang)
+    ): AiClozeItem = withContext(Dispatchers.Default) {
+        try {
+            val term = if (targetLang == "ja") word.kana.ifEmpty { word.en } else word.kana.ifEmpty { word.en }
+            val targetName = languageLabel(targetLang)
+            val nativeName = languageLabel(nativeLang)
 
-        val raw = completeRaw(
-            ctx = ctx,
-            preferredModelId = preferredModelId,
-            systemPrompt = "You generate fill-in-the-blank language quiz items. Follow the exact format.",
-            userPrompt = buildString {
-                append("Write 1 short, natural $targetName sentence that uses the word \"$term\" (meaning: ${word.en}).\n")
-                append("Replace \"$term\" with _____ in the BLANK line.\n")
-                append("Format:\n")
-                append("FULL: <complete $targetName sentence>\n")
-                append("BLANK: <same sentence with _____ instead of $term>\n")
-                append("TRANS: <$nativeName translation>\n")
-                append("HINT: <short 4-word clue in $nativeName>")
-            },
-            maxTokens = 140
-        )
+            val raw = completeRaw(
+                ctx = ctx,
+                preferredModelId = preferredModelId,
+                systemPrompt = "You generate fill-in-the-blank language quiz items. Follow the exact format.",
+                userPrompt = buildString {
+                    append("Write 1 short, natural $targetName sentence that uses the word \"$term\" (meaning: ${word.en}).\n")
+                    append("Replace \"$term\" with _____ in the BLANK line.\n")
+                    append("Format:\n")
+                    append("FULL: <complete $targetName sentence>\n")
+                    append("BLANK: <same sentence with _____ instead of $term>\n")
+                    append("TRANS: <$nativeName translation>\n")
+                    append("HINT: <short 4-word clue in $nativeName>")
+                },
+                maxTokens = 140
+            )
 
-        if (!raw.isNullOrBlank()) {
-            val full = extractLabel(raw, "FULL")
-            var blank = extractLabel(raw, "BLANK")
-            val trans = extractLabel(raw, "TRANS")
-            val hint = extractLabel(raw, "HINT")
-            if (full.isNotBlank() && full.contains(term, ignoreCase = true)) {
-                if (!blank.contains("_____")) {
-                    blank = full.replace(term, "_____", ignoreCase = true)
-                }
-                if (blank.contains("_____")) {
-                    return AiClozeItem(
-                        word = word,
-                        sentenceWithBlank = blank,
-                        fullSentence = full,
-                        translation = trans.ifBlank { word.glossFor(nativeLang) },
-                        hint = hint.ifBlank { word.glossFor(nativeLang) },
-                        fromOnDeviceAi = true
-                    )
+            if (!raw.isNullOrBlank()) {
+                val full = extractLabel(raw, "FULL")
+                var blank = extractLabel(raw, "BLANK")
+                val trans = extractLabel(raw, "TRANS")
+                val hint = extractLabel(raw, "HINT")
+                if (full.isNotBlank() && full.contains(term, ignoreCase = true)) {
+                    if (!blank.contains("_____")) {
+                        blank = full.replace(term, "_____", ignoreCase = true)
+                    }
+                    if (blank.contains("_____")) {
+                        return@withContext AiClozeItem(
+                            word = word,
+                            sentenceWithBlank = blank,
+                            fullSentence = full,
+                            translation = trans.ifBlank { word.glossFor(nativeLang) },
+                            hint = hint.ifBlank { word.glossFor(nativeLang) },
+                            fromOnDeviceAi = true
+                        )
+                    }
                 }
             }
+        } catch (t: Throwable) {
+            lastError = t.message
         }
 
-        return LinguisticEngine.buildClozeItem(word, targetLang, nativeLang)
+        LinguisticEngine.buildClozeItem(word, targetLang, nativeLang)
     }
 
     suspend fun generateCustomLesson(
@@ -375,75 +393,79 @@ object AiEngine {
         targetLang: String,
         nativeLang: String,
         preferredModelId: String
-    ): AiCustomLesson {
-        val targetName = languageLabel(targetLang)
-        val nativeName = languageLabel(nativeLang)
+    ): AiCustomLesson = withContext(Dispatchers.Default) {
         val cleanTopic = topic.trim().ifBlank { "Daily Cafe Conversation" }
+        try {
+            val targetName = languageLabel(targetLang)
+            val nativeName = languageLabel(nativeLang)
 
-        val raw = completeRaw(
-            ctx = ctx,
-            preferredModelId = preferredModelId,
-            systemPrompt = "You design compact, practical $targetName lessons for $nativeName speakers.",
-            userPrompt = buildString {
-                append("Create a mini lesson on \"$cleanTopic\" for learning $targetName.\n")
-                append("Output 6 essential words/phrases and 3 useful sentences.\n")
-                append("Format EXACTLY:\n")
-                append("W1: <word in $targetName> | <pronunciation/romaji or -> | <meaning in $nativeName>\n")
-                append("W2: ...\nW3: ...\nW4: ...\nW5: ...\nW6: ...\n")
-                append("S1: <sentence in $targetName> | <translation in $nativeName>\n")
-                append("S2: <sentence in $targetName> | <translation in $nativeName>\n")
-                append("S3: <sentence in $targetName> | <translation in $nativeName>")
-            },
-            maxTokens = 320
-        )
+            val raw = completeRaw(
+                ctx = ctx,
+                preferredModelId = preferredModelId,
+                systemPrompt = "You design compact, practical $targetName lessons for $nativeName speakers.",
+                userPrompt = buildString {
+                    append("Create a mini lesson on \"$cleanTopic\" for learning $targetName.\n")
+                    append("Output 6 essential words/phrases and 3 useful sentences.\n")
+                    append("Format EXACTLY:\n")
+                    append("W1: <word in $targetName> | <pronunciation/romaji or -> | <meaning in $nativeName>\n")
+                    append("W2: ...\nW3: ...\nW4: ...\nW5: ...\nW6: ...\n")
+                    append("S1: <sentence in $targetName> | <translation in $nativeName>\n")
+                    append("S2: <sentence in $targetName> | <translation in $nativeName>\n")
+                    append("S3: <sentence in $targetName> | <translation in $nativeName>")
+                },
+                maxTokens = 320
+            )
 
-        if (!raw.isNullOrBlank()) {
-            val words = mutableListOf<Word>()
-            val sentences = mutableListOf<ExLine>()
-            raw.lines().forEachIndexed { idx, line ->
-                val l = line.trim()
-                if (Regex("^W\\d+:").containsMatchIn(l)) {
-                    val body = l.substringAfter(':').trim()
-                    val parts = body.split("|").map { it.trim() }
-                    if (parts.size >= 2) {
-                        val targetTxt = parts[0]
-                        val pron = if (parts.size >= 3 && parts[1] != "-") parts[1] else ""
-                        val meaning = parts.last()
-                        if (targetTxt.isNotBlank() && meaning.isNotBlank()) {
-                            words.add(
-                                Word(
-                                    id = "ai-${cleanTopic.hashCode()}-$idx",
-                                    emoji = "✨",
-                                    kana = if (targetLang == "en") "" else targetTxt,
-                                    romaji = if (targetLang == "ja") pron else "",
-                                    kanji = "",
-                                    en = if (targetLang == "en") targetTxt else meaning,
-                                    ipa = if (targetLang == "en") pron else "",
-                                    hi = if (nativeLang == "hi") meaning else "",
-                                    lang = targetLang
+            if (!raw.isNullOrBlank()) {
+                val words = mutableListOf<Word>()
+                val sentences = mutableListOf<ExLine>()
+                raw.lines().forEachIndexed { idx, line ->
+                    val l = line.trim()
+                    if (Regex("^W\\d+:").containsMatchIn(l)) {
+                        val body = l.substringAfter(':').trim()
+                        val parts = body.split("|").map { it.trim() }
+                        if (parts.size >= 2) {
+                            val targetTxt = parts[0]
+                            val pron = if (parts.size >= 3 && parts[1] != "-") parts[1] else ""
+                            val meaning = parts.last()
+                            if (targetTxt.isNotBlank() && meaning.isNotBlank()) {
+                                words.add(
+                                    Word(
+                                        id = "ai-${cleanTopic.hashCode()}-$idx",
+                                        emoji = "✨",
+                                        kana = if (targetLang == "en") "" else targetTxt,
+                                        romaji = if (targetLang == "ja") pron else "",
+                                        kanji = "",
+                                        en = if (targetLang == "en") targetTxt else meaning,
+                                        ipa = if (targetLang == "en") pron else "",
+                                        hi = if (nativeLang == "hi") meaning else "",
+                                        lang = targetLang
+                                    )
                                 )
-                            )
+                            }
+                        }
+                    } else if (Regex("^S\\d+:").containsMatchIn(l)) {
+                        val body = l.substringAfter(':').trim()
+                        val parts = body.split("|").map { it.trim() }
+                        if (parts.isNotEmpty() && parts[0].isNotBlank()) {
+                            sentences.add(ExLine(parts[0], "", parts.getOrElse(1) { "" }))
                         }
                     }
-                } else if (Regex("^S\\d+:").containsMatchIn(l)) {
-                    val body = l.substringAfter(':').trim()
-                    val parts = body.split("|").map { it.trim() }
-                    if (parts.isNotEmpty() && parts[0].isNotBlank()) {
-                        sentences.add(ExLine(parts[0], "", parts.getOrElse(1) { "" }))
-                    }
+                }
+                if (words.size >= 3) {
+                    return@withContext AiCustomLesson(
+                        title = cleanTopic.replaceFirstChar { it.uppercase() },
+                        words = words,
+                        dialogues = sentences,
+                        fromOnDeviceAi = true
+                    )
                 }
             }
-            if (words.size >= 3) {
-                return AiCustomLesson(
-                    title = cleanTopic.replaceFirstChar { it.uppercase() },
-                    words = words,
-                    dialogues = sentences,
-                    fromOnDeviceAi = true
-                )
-            }
+        } catch (t: Throwable) {
+            lastError = t.message
         }
 
-        return LinguisticEngine.buildOfflineCustomLesson(cleanTopic, targetLang, nativeLang)
+        LinguisticEngine.buildOfflineCustomLesson(cleanTopic, targetLang, nativeLang)
     }
 
     suspend fun chatTutorTurn(
@@ -455,52 +477,56 @@ object AiEngine {
         targetLang: String,
         nativeLang: String,
         preferredModelId: String
-    ): AiChatReply {
-        val targetName = languageLabel(targetLang)
-        val nativeName = languageLabel(nativeLang)
-        val recentHistory = history.takeLast(4).joinToString("\n") { msg ->
-            if (msg.role == "user") "Learner: ${msg.targetText}" else "Tutor: ${msg.targetText}"
-        }
-
-        val raw = completeRaw(
-            ctx = ctx,
-            preferredModelId = preferredModelId,
-            systemPrompt = "You are a friendly $targetName conversation tutor. Scenario: $scenario. Learner level: $level. Keep replies short (1-2 sentences) in $targetName.",
-            userPrompt = buildString {
-                if (recentHistory.isNotBlank()) {
-                    append("Conversation so far:\n$recentHistory\n")
-                }
-                append("Learner says: \"$userMessage\"\n")
-                append("Reply naturally in $targetName to continue the conversation. ")
-                append("Also provide a $nativeName translation, a brief 1-line grammar/wording tip if helpful (or 'Great phrasing!'), and 2 short reply ideas in $targetName.\n")
-                append("Format:\n")
-                append("REPLY: <1-2 sentences in $targetName>\n")
-                append("TRANS: <$nativeName translation>\n")
-                append("TIP: <brief encouragement or correction in $nativeName>\n")
-                append("NEXT1: <short reply option in $targetName>\n")
-                append("NEXT2: <short reply option in $targetName>")
-            },
-            maxTokens = 230
-        )
-
-        if (!raw.isNullOrBlank()) {
-            val reply = extractLabel(raw, "REPLY")
-            val trans = extractLabel(raw, "TRANS")
-            val tip = extractLabel(raw, "TIP")
-            val n1 = extractLabel(raw, "NEXT1")
-            val n2 = extractLabel(raw, "NEXT2")
-            if (reply.isNotBlank()) {
-                return AiChatReply(
-                    replyTarget = reply,
-                    replyNative = trans,
-                    coachingTip = tip,
-                    suggestions = listOfNotNull(n1.ifBlank { null }, n2.ifBlank { null }),
-                    fromOnDeviceAi = true
-                )
+    ): AiChatReply = withContext(Dispatchers.Default) {
+        try {
+            val targetName = languageLabel(targetLang)
+            val nativeName = languageLabel(nativeLang)
+            val recentHistory = history.takeLast(4).joinToString("\n") { msg ->
+                if (msg.role == "user") "Learner: ${msg.targetText}" else "Tutor: ${msg.targetText}"
             }
+
+            val raw = completeRaw(
+                ctx = ctx,
+                preferredModelId = preferredModelId,
+                systemPrompt = "You are a friendly $targetName conversation tutor. Scenario: $scenario. Learner level: $level. Keep replies short (1-2 sentences) in $targetName.",
+                userPrompt = buildString {
+                    if (recentHistory.isNotBlank()) {
+                        append("Conversation so far:\n$recentHistory\n")
+                    }
+                    append("Learner says: \"$userMessage\"\n")
+                    append("Reply naturally in $targetName to continue the conversation. ")
+                    append("Also provide a $nativeName translation, a brief 1-line grammar/wording tip if helpful (or 'Great phrasing!'), and 2 short reply ideas in $targetName.\n")
+                    append("Format:\n")
+                    append("REPLY: <1-2 sentences in $targetName>\n")
+                    append("TRANS: <$nativeName translation>\n")
+                    append("TIP: <brief encouragement or correction in $nativeName>\n")
+                    append("NEXT1: <short reply option in $targetName>\n")
+                    append("NEXT2: <short reply option in $targetName>")
+                },
+                maxTokens = 230
+            )
+
+            if (!raw.isNullOrBlank()) {
+                val reply = extractLabel(raw, "REPLY")
+                val trans = extractLabel(raw, "TRANS")
+                val tip = extractLabel(raw, "TIP")
+                val n1 = extractLabel(raw, "NEXT1")
+                val n2 = extractLabel(raw, "NEXT2")
+                if (reply.isNotBlank()) {
+                    return@withContext AiChatReply(
+                        replyTarget = reply,
+                        replyNative = trans,
+                        coachingTip = tip,
+                        suggestions = listOfNotNull(n1.ifBlank { null }, n2.ifBlank { null }),
+                        fromOnDeviceAi = true
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+            lastError = t.message
         }
 
-        return LinguisticEngine.buildOfflineChatReply(scenario, userMessage, targetLang, nativeLang)
+        LinguisticEngine.buildOfflineChatReply(scenario, userMessage, targetLang, nativeLang)
     }
 
     suspend fun checkUserSentence(
@@ -510,38 +536,42 @@ object AiEngine {
         targetLang: String,
         nativeLang: String,
         preferredModelId: String
-    ): AiSentenceCheck {
-        val targetName = languageLabel(targetLang)
-        val nativeName = languageLabel(nativeLang)
+    ): AiSentenceCheck = withContext(Dispatchers.Default) {
+        try {
+            val targetName = languageLabel(targetLang)
+            val nativeName = languageLabel(nativeLang)
 
-        val raw = completeRaw(
-            ctx = ctx,
-            preferredModelId = preferredModelId,
-            systemPrompt = "You are a supportive $targetName writing coach for a $nativeName speaker.",
-            userPrompt = buildString {
-                append("Check this $targetName sentence")
-                if (focusWord.isNotBlank()) append(" (target word: \"$focusWord\")")
-                append(": \"$sentence\"\n")
-                append("Format:\n")
-                append("VERDICT: <Natural OR Understandable OR Needs tweak>\n")
-                append("CORRECTED: <natural $targetName sentence>\n")
-                append("WHY: <1-2 clear sentences in $nativeName>\n")
-                append("ALT: <another natural way to say it in $targetName>")
-            },
-            maxTokens = 200
-        )
+            val raw = completeRaw(
+                ctx = ctx,
+                preferredModelId = preferredModelId,
+                systemPrompt = "You are a supportive $targetName writing coach for a $nativeName speaker.",
+                userPrompt = buildString {
+                    append("Check this $targetName sentence")
+                    if (focusWord.isNotBlank()) append(" (target word: \"$focusWord\")")
+                    append(": \"$sentence\"\n")
+                    append("Format:\n")
+                    append("VERDICT: <Natural OR Understandable OR Needs tweak>\n")
+                    append("CORRECTED: <natural $targetName sentence>\n")
+                    append("WHY: <1-2 clear sentences in $nativeName>\n")
+                    append("ALT: <another natural way to say it in $targetName>")
+                },
+                maxTokens = 200
+            )
 
-        if (!raw.isNullOrBlank()) {
-            val verdict = extractLabel(raw, "VERDICT").ifBlank { "Checked" }
-            val corrected = extractLabel(raw, "CORRECTED").ifBlank { sentence }
-            val why = extractLabel(raw, "WHY")
-            val alt = extractLabel(raw, "ALT")
-            if (why.isNotBlank() || corrected.isNotBlank()) {
-                return AiSentenceCheck(verdict, corrected, why, alt, fromOnDeviceAi = true)
+            if (!raw.isNullOrBlank()) {
+                val verdict = extractLabel(raw, "VERDICT").ifBlank { "Checked" }
+                val corrected = extractLabel(raw, "CORRECTED").ifBlank { sentence }
+                val why = extractLabel(raw, "WHY")
+                val alt = extractLabel(raw, "ALT")
+                if (why.isNotBlank() || corrected.isNotBlank()) {
+                    return@withContext AiSentenceCheck(verdict, corrected, why, alt, fromOnDeviceAi = true)
+                }
             }
+        } catch (t: Throwable) {
+            lastError = t.message
         }
 
-        return LinguisticEngine.offlineSentenceCheck(sentence, focusWord, targetLang, nativeLang)
+        LinguisticEngine.offlineSentenceCheck(sentence, focusWord, targetLang, nativeLang)
     }
 
     suspend fun explainQuizAnswer(
@@ -552,18 +582,22 @@ object AiEngine {
         targetLang: String,
         nativeLang: String,
         preferredModelId: String
-    ): String {
-        val targetName = languageLabel(targetLang)
-        val nativeName = languageLabel(nativeLang)
-        val raw = completeRaw(
-            ctx = ctx,
-            preferredModelId = preferredModelId,
-            systemPrompt = "You are a concise $targetName tutor explaining quiz answers in $nativeName.",
-            userPrompt = "Question: $prompt\nCorrect answer: $correctAnswer\nUser picked: $userAnswer\nExplain in 2 short sentences in $nativeName why \"$correctAnswer\" is right.",
-            maxTokens = 120
-        )
-        return raw?.takeIf { it.isNotBlank() }
-            ?: "The correct form is \"$correctAnswer\". Practice reading it aloud in context to lock in the pattern."
+    ): String = withContext(Dispatchers.Default) {
+        try {
+            val targetName = languageLabel(targetLang)
+            val nativeName = languageLabel(nativeLang)
+            val raw = completeRaw(
+                ctx = ctx,
+                preferredModelId = preferredModelId,
+                systemPrompt = "You are a concise $targetName tutor explaining quiz answers in $nativeName.",
+                userPrompt = "Question: $prompt\nCorrect answer: $correctAnswer\nUser picked: $userAnswer\nExplain in 2 short sentences in $nativeName why \"$correctAnswer\" is right.",
+                maxTokens = 120
+            )
+            if (!raw.isNullOrBlank()) return@withContext raw
+        } catch (t: Throwable) {
+            lastError = t.message
+        }
+        "The correct form is \"$correctAnswer\". Practice reading it aloud in context to lock in the pattern."
     }
 
     private fun parseExampleLines(raw: String, targetLang: String, nativeLang: String): Pair<List<ExLine>, String> {

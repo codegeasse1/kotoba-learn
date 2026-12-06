@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -60,7 +61,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Random
 import kotlin.math.min
 
@@ -104,9 +107,12 @@ fun SmartQuizSession(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val nativeLang = store.nativeLang
+    val installedAi by ModelManager.installedIds.collectAsState()
+    val hasAiModel = installedAi.isNotEmpty() && ModelManager.isArm64Supported()
 
     var sessionSeed by remember { mutableIntStateOf(0) }
     var loadingQuiz by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var questions by remember { mutableStateOf<List<SmartQuestion>>(emptyList()) }
     var index by remember { mutableIntStateOf(0) }
     var score by remember { mutableIntStateOf(0) }
@@ -130,7 +136,15 @@ fun SmartQuizSession(
 
     LaunchedEffect(sessionSeed, words, targetLang, nativeLang) {
         loadingQuiz = true
-        questions = buildSmartQuiz(ctx, words, targetLang, nativeLang, store.aiModelId)
+        loadError = null
+        questions = try {
+            withContext(Dispatchers.Default) {
+                buildSmartQuiz(ctx, words, targetLang, nativeLang, store.aiModelId, hasAiModel)
+            }
+        } catch (t: Throwable) {
+            loadError = t.message ?: t.javaClass.simpleName
+            emptyList()
+        }
         index = 0
         score = 0
         combo = 0
@@ -229,7 +243,7 @@ fun SmartQuizSession(
                     CircularProgressIndicator()
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        if (AiEngine.hasAnyDownloadedModel(ctx)) "✨ Crafting fresh AI questions…"
+                        if (hasAiModel) "✨ Crafting fresh AI questions…"
                         else "Preparing dynamic quiz…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -242,7 +256,11 @@ fun SmartQuizSession(
         if (questions.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Not enough words to build a quiz yet.", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        loadError ?: "Not enough words to build a quiz yet.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        textAlign = TextAlign.Center
+                    )
                     Spacer(Modifier.height(12.dp))
                     Button(onClick = onClose) { Text("Back") }
                 }
@@ -744,17 +762,14 @@ private suspend fun buildSmartQuiz(
     words: List<Word>,
     targetLang: String,
     nativeLang: String,
-    preferredModelId: String
+    preferredModelId: String,
+    aiAvailable: Boolean
 ): List<SmartQuestion> {
     if (words.isEmpty()) return emptyList()
     val rnd = Random(System.nanoTime())
-    val allTargetPool = when (targetLang) {
-        "ja", "en" -> Data.allWords.filter { it.lang == targetLang }
-        else -> TargetContent.words(targetLang)
-    }
+    val allTargetPool = wordsForLanguage(targetLang)
     val pool = if (words.size >= 4) words else (words + allTargetPool).distinctBy { it.id }
     val picked = words.shuffled(rnd).take(min(8, words.size))
-    val aiAvailable = AiEngine.hasAnyDownloadedModel(ctx) && ModelManager.isArm64Supported()
 
     val out = mutableListOf<SmartQuestion>()
     picked.forEachIndexed { idx, w ->

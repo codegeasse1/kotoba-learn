@@ -82,10 +82,7 @@ fun HomeScreen(
     }
 
     val wordPool = remember(store.target) {
-        when (store.target) {
-            "ja", "en" -> Data.allWords.filter { it.lang == store.target }
-            else -> TargetContent.words(store.target)
-        }
+        wordsForLanguage(store.target)
     }
     val wotd = remember(wordPool) {
         if (wordPool.isEmpty()) null

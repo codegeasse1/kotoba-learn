@@ -48,6 +48,10 @@ object LinguisticEngine {
         list
     }
 
+    fun warmUp() {
+        runCatching { corpus.size }
+    }
+
     fun findVerb(enWord: String): VerbEntry? {
         if (!Verbs.loaded) return null
         val clean = enWord.trim().lowercase().removePrefix("to ").trim()
@@ -374,11 +378,7 @@ object LinguisticEngine {
     }
 
     fun buildOfflineCustomLesson(topic: String, targetLang: String, nativeLang: String): AiCustomLesson {
-        val pool = if (targetLang == "ja" || targetLang == "en") {
-            Data.allWords.filter { it.lang == targetLang }
-        } else {
-            TargetContent.words(targetLang)
-        }
+        val pool = wordsForLanguage(targetLang)
         val tokens = topic.lowercase().split(Regex("\\s+")).filter { it.length > 2 }
         val matched = pool.filter { w ->
             tokens.any { t -> w.en.contains(t, true) || w.kana.contains(t, true) }

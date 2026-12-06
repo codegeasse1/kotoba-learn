@@ -5,7 +5,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MenuBook
@@ -17,12 +20,14 @@ import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,7 +37,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +63,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashReporter.install(applicationContext)
         enableEdgeToEdge()
         val store = Store(applicationContext)
         store.load()
@@ -66,6 +74,7 @@ class MainActivity : ComponentActivity() {
         AiEngine.init(applicationContext)
         Thread { DictionaryData.init(applicationContext) }.start()
         Thread { Verbs.init(applicationContext) }.start()
+        Thread { LinguisticEngine.warmUp() }.start()
         speaker = Speaker(applicationContext)
 
         setContent {
@@ -79,6 +88,8 @@ class MainActivity : ComponentActivity() {
                 var quickQuizWords by remember { mutableStateOf<List<Word>?>(null) }
 
                 val ctx = LocalContext.current
+                val clipboard = LocalClipboardManager.current
+                var crashLog by remember { mutableStateOf(CrashReporter.consumeLastCrash(ctx)) }
                 var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
                 LaunchedEffect(store.onboarded) {
                     if (!store.onboarded) return@LaunchedEffect
@@ -197,6 +208,27 @@ class MainActivity : ComponentActivity() {
                     ModelManagerSheet(
                         store = store,
                         onDismiss = { showModelManager = false }
+                    )
+                }
+
+                crashLog?.let { log ->
+                    AlertDialog(
+                        onDismissRequest = { crashLog = null },
+                        title = { Text("Diagnostic Log (Previous Error)") },
+                        text = {
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                Text(log, fontSize = 11.sp)
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                clipboard.setText(AnnotatedString(log))
+                                crashLog = null
+                            }) { Text("Copy & Close") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { crashLog = null }) { Text("Dismiss") }
+                        }
                     )
                 }
 

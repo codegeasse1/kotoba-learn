@@ -69,6 +69,7 @@ fun ModelManagerSheet(
     }
 
     val ramGb = remember { ModelManager.totalRamGb(ctx) }
+    val freeMb = remember { ModelManager.availRamMb(ctx) }
     val arm64 = remember { ModelManager.isArm64Supported() }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -113,7 +114,7 @@ fun ModelManagerSheet(
                     Text(statusText, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        "Device RAM: ${String.format("%.1f", ramGb)} GB · CPU: ${if (arm64) "arm64-v8a supported ✓" else "non-arm64 (linguistic fallback active)"}",
+                        "RAM: ${String.format("%.1f", ramGb)} GB (${freeMb} MB free) · CPU: ${if (arm64) "arm64-v8a ✓" else "non-arm64 (linguistic fallback)"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

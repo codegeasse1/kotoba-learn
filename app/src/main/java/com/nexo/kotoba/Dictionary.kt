@@ -42,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,7 +55,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DictionaryScreen(store: Store, speaker: Speaker, modifier: Modifier = Modifier) {
@@ -416,22 +419,32 @@ private fun DictInspectorSheet(
         }
     }
 
+    val installedAi by ModelManager.installedIds.collectAsState()
+    val hasModel = installedAi.isNotEmpty() && ModelManager.isArm64Supported()
     val verbInfo = remember(headword) { if (entryLang == "en") LinguisticEngine.findVerb(headword) else null }
     val kanjiInfo = remember(headword) { if (entryLang == "ja") LinguisticEngine.kanjiBreakdown(headword) else emptyList() }
     var insight by remember(headword, entryLang, store.nativeLang) {
-        mutableStateOf(LinguisticEngine.buildOfflineInsight(headword, glossText, entryLang, store.nativeLang))
+        mutableStateOf(AiWordInsight("", "", emptyList(), emptyList(), fromOnDeviceAi = false))
     }
-    var loadingAi by remember { mutableStateOf(false) }
-    val hasModel = remember { AiEngine.hasAnyDownloadedModel(ctx) && ModelManager.isArm64Supported() }
+    var loadingAi by remember { mutableStateOf(true) }
 
-    LaunchedEffect(headword, entryLang, store.nativeLang) {
-        if (hasModel) {
-            loadingAi = true
-            insight = AiEngine.explainWordOrSentence(
-                ctx, headword, glossText, entryLang, store.nativeLang, store.aiModelId
-            )
-            loadingAi = false
+    LaunchedEffect(headword, entryLang, store.nativeLang, hasModel) {
+        loadingAi = true
+        insight = withContext(Dispatchers.Default) {
+            runCatching {
+                LinguisticEngine.buildOfflineInsight(headword, glossText, entryLang, store.nativeLang)
+            }.getOrElse {
+                AiWordInsight(glossText, "", emptyList(), emptyList(), fromOnDeviceAi = false)
+            }
         }
+        if (hasModel) {
+            runCatching {
+                AiEngine.explainWordOrSentence(
+                    ctx, headword, glossText, entryLang, store.nativeLang, store.aiModelId
+                )
+            }.getOrNull()?.let { insight = it }
+        }
+        loadingAi = false
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {

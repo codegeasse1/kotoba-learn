@@ -51,8 +51,7 @@ fun ReviewScreen(store: Store, speaker: Speaker, modifier: Modifier = Modifier) 
     var smartQuizWords by remember { mutableStateOf<List<Word>?>(null) }
 
     val pool = remember(store.target) {
-        if (store.target == "ja" || store.target == "en") Data.allWords.filter { it.lang == store.target }
-        else TargetContent.words(store.target)
+        wordsForLanguage(store.target)
     }
 
     fun loadDue(): List<Word> =
