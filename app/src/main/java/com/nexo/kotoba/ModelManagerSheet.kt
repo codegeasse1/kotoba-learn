@@ -70,7 +70,7 @@ fun ModelManagerSheet(
 
     val ramGb = remember { ModelManager.totalRamGb(ctx) }
     val freeMb = remember { ModelManager.availRamMb(ctx) }
-    val arm64 = remember { ModelManager.isArm64Supported() }
+    val supportedAbi = remember { ModelManager.isSupportedAbi() }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -114,14 +114,14 @@ fun ModelManagerSheet(
                     Text(statusText, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        "RAM: ${String.format("%.1f", ramGb)} GB (${freeMb} MB free) · CPU: ${if (arm64) "arm64-v8a ✓" else "non-arm64 (linguistic fallback)"}",
+                        "RAM: ${String.format("%.1f", ramGb)} GB (${freeMb} MB free) · CPU: ${if (supportedAbi) "64-bit native ✓" else "32-bit device (corpus mode)"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            if (installed.isNotEmpty() && arm64) {
+            if (installed.isNotEmpty() && supportedAbi) {
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(

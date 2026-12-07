@@ -16,6 +16,8 @@ import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 
+enum class ChatFormat { CHATML, GEMMA }
+
 data class AiModelSpec(
     val id: String,
     val name: String,
@@ -23,6 +25,7 @@ data class AiModelSpec(
     val sizeMb: Int,
     val expectedBytes: Long,
     val minRamGb: Int,
+    val chatFormat: ChatFormat,
     val description: String,
     val strengths: String,
     val url: String,
@@ -49,57 +52,61 @@ sealed class DownloadState {
 object AiModelCatalog {
     val models: List<AiModelSpec> = listOf(
         AiModelSpec(
-            id = "smollm2-135m",
-            name = "SmolLM2 135M Compact",
-            badge = "138 MB · Recommended",
-            sizeMb = 138,
-            expectedBytes = 144_811_360L,
-            minRamGb = 2,
-            description = "Ultra-lightweight on-device AI model (8-bit quantized). Downloads fast and runs reliably on almost any phone.",
-            strengths = "Fast examples, dynamic quizzes & low RAM usage",
-            url = "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf",
-            fileName = "SmolLM2-135M-Instruct-Q8_0.gguf",
-            recommended = true
-        ),
-        AiModelSpec(
             id = "gemma3-270m",
             name = "Gemma 3 270M Multilingual",
-            badge = "230 MB · Multilingual",
+            badge = "230 MB · Recommended (All 12 Languages)",
             sizeMb = 230,
             expectedBytes = 241_574_688L,
             minRamGb = 3,
-            description = "Google's compact Gemma 3 Instruct model with 256k multilingual vocabulary. Great across Japanese, Hindi, Spanish, French, Arabic & more.",
-            strengths = "All 12 languages, AI Tutor chat & nuanced explanations",
+            chatFormat = ChatFormat.GEMMA,
+            description = "Google's compact Gemma 3 Instruct model with 256k multilingual vocabulary supporting Hindi, Japanese, Arabic, Spanish, French, German, Bengali, Tamil, Telugu, Urdu, Kannada & English.",
+            strengths = "All 12 languages, AI Tutor chat & examples",
             url = "https://huggingface.co/bartowski/google_gemma-3-270m-it-GGUF/resolve/main/google_gemma-3-270m-it-Q4_0.gguf",
-            fileName = "google_gemma-3-270m-it-Q4_0.gguf"
+            fileName = "google_gemma-3-270m-it-Q4_0.gguf",
+            recommended = true
+        ),
+        AiModelSpec(
+            id = "smollm2-135m",
+            name = "SmolLM2 135M Compact",
+            badge = "138 MB · Fastest (English)",
+            sizeMb = 138,
+            expectedBytes = 144_811_360L,
+            minRamGb = 2,
+            chatFormat = ChatFormat.CHATML,
+            description = "Ultra-lightweight 138 MB model. Best for learning English on low-RAM phones (2GB+).",
+            strengths = "Fast English examples, quizzes & low RAM",
+            url = "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf",
+            fileName = "SmolLM2-135M-Instruct-Q8_0.gguf"
         ),
         AiModelSpec(
             id = "smollm2-360m",
-            name = "SmolLM2 360M Coach",
-            badge = "208 MB · Balanced",
+            name = "SmolLM2 360M English Coach",
+            badge = "208 MB · Balanced (English)",
             sizeMb = 208,
             expectedBytes = 218_674_080L,
             minRamGb = 3,
-            description = "Balanced 360M parameter instruct model tuned for crisp English explanations, sentence building, and roleplay dialogue.",
-            strengths = "Natural English sentences, grammar tips & cloze tests",
+            chatFormat = ChatFormat.CHATML,
+            description = "Balanced 208 MB model tuned for crisp English sentences, grammar explanations & English tutor chat.",
+            strengths = "English grammar, examples & conversation",
             url = "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q3_K_S.gguf",
             fileName = "SmolLM2-360M-Instruct-Q3_K_S.gguf"
         ),
         AiModelSpec(
             id = "qwen25-0.5b",
-            name = "Qwen 2.5 0.5B Pro",
-            badge = "323 MB · High Quality",
+            name = "Qwen 2.5 0.5B Multilingual Pro",
+            badge = "323 MB · High Quality (All Languages)",
             sizeMb = 323,
             expectedBytes = 338_263_456L,
             minRamGb = 4,
-            description = "Rich multilingual reasoning & translation model for phones with 4GB+ RAM. Best accuracy for Japanese, Hindi & complex grammar.",
-            strengths = "Deep grammar analysis, Japanese/Hindi accuracy & chat",
+            chatFormat = ChatFormat.CHATML,
+            description = "Strongest multilingual reasoning & translation across European, Asian & Indian languages for phones with 4GB+ RAM.",
+            strengths = "Best accuracy across all 12 languages",
             url = "https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q3_K_S.gguf",
             fileName = "Qwen2.5-0.5B-Instruct-Q3_K_S.gguf"
         )
     )
 
-    fun byId(id: String): AiModelSpec = models.firstOrNull { it.id == id } ?: models[1]
+    fun byId(id: String): AiModelSpec = models.firstOrNull { it.id == id } ?: models.first()
 }
 
 object ModelManager {
@@ -119,8 +126,10 @@ object ModelManager {
 
     fun partFileFor(ctx: Context, spec: AiModelSpec): File = File(modelsDir(ctx), spec.fileName + ".part")
 
-    fun isArm64Supported(): Boolean =
-        Build.SUPPORTED_ABIS.any { it.equals("arm64-v8a", ignoreCase = true) }
+    fun isSupportedAbi(): Boolean =
+        Build.SUPPORTED_ABIS.any {
+            it.equals("arm64-v8a", ignoreCase = true) || it.equals("x86_64", ignoreCase = true)
+        }
 
     fun totalRamGb(ctx: Context): Double {
         return try {
@@ -235,7 +244,6 @@ object ModelManager {
                 }
 
                 if (code == 416) {
-                    // Range invalid, restart fresh
                     conn.disconnect()
                     part.delete()
                     existingBytes = 0L

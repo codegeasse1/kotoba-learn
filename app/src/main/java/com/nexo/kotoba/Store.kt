@@ -43,7 +43,7 @@ class Store(private val ctx: Context) {
     var speechRate by mutableStateOf(0.85f)
     var dailyNewLimit by mutableStateOf(20)
     var dismissedUpdate by mutableStateOf("")
-    var aiModelId by mutableStateOf("smollm2-135m")
+    var aiModelId by mutableStateOf("gemma3-270m")
     var dailyGoalXp by mutableStateOf(50)
     var todayXpCount by mutableStateOf(0)
         private set
@@ -68,7 +68,7 @@ class Store(private val ctx: Context) {
             showTranslations = o.optBoolean("showTranslations", true)
             speechRate = o.optDouble("rate", 0.85).toFloat()
             dismissedUpdate = o.optString("dismissedUpdate", "")
-            aiModelId = o.optString("aiModelId", "smollm2-135m").ifBlank { "smollm2-135m" }
+            aiModelId = o.optString("aiModelId", "gemma3-270m").ifBlank { "gemma3-270m" }
             dailyGoalXp = o.optInt("dailyGoalXp", 50).coerceIn(10, 300)
             val savedDay = o.optLong("todayXpDay", 0L)
             val t = today()

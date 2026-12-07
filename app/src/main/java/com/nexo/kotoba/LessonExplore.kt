@@ -631,7 +631,7 @@ fun WordExampleAiSheet(
     val scope = rememberCoroutineScope()
     val native = store.nativeLang
     val installedAi by ModelManager.installedIds.collectAsState()
-    val hasModel = installedAi.isNotEmpty() && ModelManager.isArm64Supported()
+    val hasModel = installedAi.isNotEmpty() && ModelManager.isSupportedAbi()
 
     var lines by remember(word.id, lang, native) {
         mutableStateOf<List<Examples.ExLine>>(emptyList())
@@ -644,8 +644,8 @@ fun WordExampleAiSheet(
         loadingAi = true
         val offlineRes = withContext(Dispatchers.Default) {
             runCatching {
-                LinguisticEngine.richExamplesForWord(word, lang, native) to
-                    LinguisticEngine.usageTipFor(word, lang, native)
+                LinguisticEngine.realExamplesForWord(word, lang, native) to
+                    LinguisticEngine.usageTipFor(word, lang)
             }.getOrElse { emptyList<Examples.ExLine>() to "" }
         }
         lines = offlineRes.first
@@ -667,11 +667,7 @@ fun WordExampleAiSheet(
     val kanjiInfo = remember(word.kanji, lang) {
         if (lang == "ja") LinguisticEngine.kanjiBreakdown(word.kanji) else emptyList()
     }
-    val heading = when {
-        lang == "en" -> word.en
-        word.kana.isNotEmpty() -> word.kana
-        else -> word.en
-    }
+    val heading = targetTermFor(word, lang)
     val targetName = nativeName(lang).substringAfter(' ')
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -781,6 +777,22 @@ fun WordExampleAiSheet(
             }
             Spacer(Modifier.height(10.dp))
 
+            if (!loadingAi && lines.isEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        if (hasModel) "Tap 'Generate New AI Examples' above to create fresh $targetName sentences with on-device AI."
+                        else "No built-in corpus sentence matched this word yet. Download the offline AI model (Home → Get AI) to generate unlimited real sentences on your phone.",
+                        Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
             lines.forEach { ex ->
                 Card(
                     modifier = Modifier
@@ -803,7 +815,7 @@ fun WordExampleAiSheet(
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Medium
                             )
-                            IconButton(onClick = { speak(store, speaker, ex.text, lang != "en") }) {
+                            IconButton(onClick = { speakIn(store, speaker, ex.text, lang) }) {
                                 Icon(Icons.Filled.VolumeUp, contentDescription = "Hear sentence")
                             }
                         }

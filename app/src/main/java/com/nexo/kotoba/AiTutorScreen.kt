@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,7 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,7 +27,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -39,7 +42,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
 @Composable
@@ -71,8 +74,8 @@ fun AiTutorScreen(
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
-    val ctx = LocalContext.current
     val installed by ModelManager.installedIds.collectAsState()
+    val hasAi = installed.isNotEmpty() && ModelManager.isSupportedAbi()
     var tab by remember { mutableIntStateOf(0) } // 0 = Chat, 1 = Custom Lesson, 2 = Sentence Coach
     var quizWords by remember { mutableStateOf<List<Word>?>(null) }
     var quizTitle by remember { mutableStateOf("") }
@@ -104,7 +107,7 @@ fun AiTutorScreen(
             Column(Modifier.weight(1f)) {
                 Text("AI Language Studio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
                 Text(
-                    "${languageLabel(store.target)} Tutor · ${if (installed.isNotEmpty()) "On-Device AI Active" else "Linguistic Mode"}",
+                    "${languageLabel(store.target)} Tutor · ${if (hasAi) "On-Device AI Active" else "Download AI for live chat"}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -112,11 +115,11 @@ fun AiTutorScreen(
             Surface(
                 modifier = Modifier.clickable(onClick = onOpenModelManager),
                 shape = RoundedCornerShape(14.dp),
-                color = if (installed.isNotEmpty()) MaterialTheme.colorScheme.tertiaryContainer
+                color = if (hasAi) MaterialTheme.colorScheme.tertiaryContainer
                 else MaterialTheme.colorScheme.primaryContainer
             ) {
                 Text(
-                    if (installed.isNotEmpty()) "✨ AI Ready" else "⬇ Get AI",
+                    if (hasAi) "✨ AI Ready" else "⬇ Get AI",
                     Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold
@@ -148,20 +151,28 @@ fun AiTutorScreen(
         Spacer(Modifier.height(8.dp))
 
         when (tab) {
-            0 -> AiChatTab(store, speaker, Modifier.weight(1f))
+            0 -> AiChatTab(store, speaker, hasAi, onOpenModelManager, Modifier.weight(1f))
             1 -> AiCustomLessonTab(
                 store = store,
                 speaker = speaker,
+                hasAi = hasAi,
+                onOpenModelManager = onOpenModelManager,
                 modifier = Modifier.weight(1f),
                 onStartQuiz = { t, w -> quizTitle = t; quizWords = w }
             )
-            else -> AiSentenceCoachTab(store, speaker, Modifier.weight(1f))
+            else -> AiSentenceCoachTab(store, speaker, hasAi, onOpenModelManager, Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun AiChatTab(store: Store, speaker: Speaker, modifier: Modifier = Modifier) {
+private fun AiChatTab(
+    store: Store,
+    speaker: Speaker,
+    hasAi: Boolean,
+    onOpenModelManager: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val scenarios = remember {
@@ -178,53 +189,157 @@ private fun AiChatTab(store: Store, speaker: Speaker, modifier: Modifier = Modif
     val levels = remember { listOf("Beginner", "Intermediate", "Natural") }
     var selectedScenario by remember { mutableStateOf(scenarios.first()) }
     var selectedLevel by remember { mutableStateOf("Beginner") }
+    var resetCounter by remember { mutableIntStateOf(0) }
     var input by remember { mutableStateOf("") }
     var thinking by remember { mutableStateOf(false) }
-    var suggestions by remember { mutableStateOf(initialSuggestions(store.target)) }
+    var busyBubbleIdx by remember { mutableIntStateOf(-1) }
+    var suggestions by remember(store.target) { mutableStateOf(initialSuggestions(store.target)) }
 
-    val messages = remember(store.target, selectedScenario) {
+    val messages = remember(store.target, selectedScenario, resetCounter) {
         mutableStateListOf(initialGreeting(store.target, store.nativeLang, selectedScenario))
     }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+    LaunchedEffect(messages.size, messages.lastOrNull()?.targetText?.length) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
     }
 
     fun send(text: String) {
         val clean = text.trim()
         if (clean.isEmpty() || thinking) return
+        val historyBefore = messages.toList()
         messages.add(AiChatMessage("user", clean))
         input = ""
         thinking = true
+
         scope.launch {
-            val reply = AiEngine.chatTutorTurn(
+            if (!hasAi) {
+                val reply = AiEngine.chatTutorTurn(
+                    ctx = ctx,
+                    scenario = selectedScenario,
+                    level = selectedLevel,
+                    history = historyBefore,
+                    userMessage = clean,
+                    targetLang = store.target,
+                    nativeLang = store.nativeLang,
+                    preferredModelId = store.aiModelId
+                )
+                messages.add(
+                    AiChatMessage(
+                        role = "assistant",
+                        targetText = reply.replyTarget,
+                        translation = reply.replyNative,
+                        coachingNote = reply.coachingTip
+                    )
+                )
+                if (reply.suggestions.isNotEmpty()) suggestions = reply.suggestions
+                store.addXp(5)
+                store.recordPractice()
+                speakIn(store, speaker, reply.replyTarget, store.target)
+                thinking = false
+                return@launch
+            }
+
+            // Streaming path with on-device Gemma 3 / Qwen 2.5 / SmolLM2
+            messages.add(AiChatMessage(role = "assistant", targetText = ""))
+            val assistantIdx = messages.lastIndex
+            val sb = StringBuilder()
+            var streamFailed = false
+
+            AiEngine.chatTutorStream(
                 ctx = ctx,
                 scenario = selectedScenario,
                 level = selectedLevel,
-                history = messages.toList(),
+                history = historyBefore,
                 userMessage = clean,
                 targetLang = store.target,
-                nativeLang = store.nativeLang,
                 preferredModelId = store.aiModelId
-            )
-            messages.add(
-                AiChatMessage(
-                    role = "assistant",
-                    targetText = reply.replyTarget,
-                    translation = reply.replyNative,
-                    coachingNote = reply.coachingTip
+            ).catch {
+                streamFailed = true
+            }.collect { chunk ->
+                sb.append(chunk)
+                val partial = sb.toString()
+                    .replace("<bos>", "")
+                    .replace("<eos>", "")
+                    .replace("**", "")
+                    .trimStart()
+                if (assistantIdx in messages.indices) {
+                    messages[assistantIdx] = AiChatMessage("assistant", partial)
+                }
+            }
+
+            val finalText = sb.toString()
+                .replace("<bos>", "")
+                .replace("<eos>", "")
+                .replace("**", "")
+                .trim()
+
+            val normReply = finalText.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+            val normInput = clean.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+            val isEchoOrEmpty = finalText.isBlank() ||
+                (normInput.length >= 4 && normReply == normInput)
+
+            if (streamFailed || isEchoOrEmpty) {
+                val fallbackReply = AiEngine.chatTutorTurn(
+                    ctx = ctx,
+                    scenario = selectedScenario,
+                    level = selectedLevel,
+                    history = historyBefore,
+                    userMessage = clean,
+                    targetLang = store.target,
+                    nativeLang = store.nativeLang,
+                    preferredModelId = store.aiModelId
                 )
-            )
-            if (reply.suggestions.isNotEmpty()) suggestions = reply.suggestions
+                if (assistantIdx in messages.indices) {
+                    messages[assistantIdx] = AiChatMessage(
+                        role = "assistant",
+                        targetText = fallbackReply.replyTarget,
+                        translation = fallbackReply.replyNative,
+                        coachingNote = fallbackReply.coachingTip
+                    )
+                }
+                if (fallbackReply.suggestions.isNotEmpty()) suggestions = fallbackReply.suggestions
+                speakIn(store, speaker, fallbackReply.replyTarget, store.target)
+            } else {
+                if (assistantIdx in messages.indices) {
+                    messages[assistantIdx] = AiChatMessage("assistant", finalText)
+                }
+                speakIn(store, speaker, finalText, store.target)
+            }
+
             store.addXp(5)
             store.recordPractice()
-            speak(store, speaker, reply.replyTarget, store.target != "en")
             thinking = false
         }
     }
 
     Column(modifier.fillMaxSize()) {
+        if (!hasAi) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+                    .clickable(onClick = onOpenModelManager),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Download Gemma 3 270M (~230 MB) once for real multilingual AI tutoring in all 12 languages.",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+        }
+
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -232,38 +347,49 @@ private fun AiChatTab(store: Store, speaker: Speaker, modifier: Modifier = Modif
             scenarios.forEach { sc ->
                 FilterChip(
                     selected = selectedScenario == sc,
-                    onClick = { selectedScenario = sc },
+                    onClick = { if (!thinking) selectedScenario = sc },
                     label = { Text(sc, fontSize = 12.sp) }
                 )
             }
         }
         Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            levels.forEach { lv ->
-                FilterChip(
-                    selected = selectedLevel == lv,
-                    onClick = { selectedLevel = lv },
-                    label = { Text(lv, fontSize = 11.sp) }
-                )
+            Row(
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                levels.forEach { lv ->
+                    FilterChip(
+                        selected = selectedLevel == lv,
+                        onClick = { if (!thinking) selectedLevel = lv },
+                        label = { Text(lv, fontSize = 11.sp) }
+                    )
+                }
+            }
+            IconButton(
+                onClick = { if (!thinking) resetCounter++ },
+                enabled = !thinking
+            ) {
+                Icon(Icons.Filled.Refresh, contentDescription = "New conversation", modifier = Modifier.size(20.dp))
             }
         }
-        Spacer(Modifier.height(6.dp))
 
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(messages) { msg ->
+            itemsIndexed(messages) { idx, msg ->
                 val isUser = msg.role == "user"
+                val isStreamingHere = thinking && !isUser && idx == messages.lastIndex
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
                 ) {
                     Card(
-                        modifier = Modifier.widthIn(max = 310.dp),
+                        modifier = Modifier.widthIn(max = 315.dp),
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = if (isUser) MaterialTheme.colorScheme.primary
@@ -274,14 +400,14 @@ private fun AiChatTab(store: Store, speaker: Speaker, modifier: Modifier = Modif
                         Column(Modifier.padding(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    msg.targetText,
+                                    if (isStreamingHere && msg.targetText.isBlank()) "Thinking…" else msg.targetText,
                                     modifier = Modifier.weight(1f),
                                     color = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.Medium
                                 )
-                                if (!isUser) {
+                                if (!isUser && msg.targetText.isNotBlank() && !isStreamingHere) {
                                     IconButton(
-                                        onClick = { speak(store, speaker, msg.targetText, store.target != "en") },
+                                        onClick = { speakIn(store, speaker, msg.targetText, store.target) },
                                         modifier = Modifier.size(30.dp)
                                     ) {
                                         Icon(Icons.Filled.VolumeUp, contentDescription = "Hear", modifier = Modifier.size(18.dp))
@@ -293,32 +419,106 @@ private fun AiChatTab(store: Store, speaker: Speaker, modifier: Modifier = Modif
                                 Text(
                                     msg.translation,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (isUser) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             if (msg.coachingNote.isNotBlank()) {
                                 Spacer(Modifier.height(6.dp))
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
+                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.8f)
                                 ) {
                                     Text(
                                         "💡 ${msg.coachingNote}",
                                         Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        style = MaterialTheme.typography.labelSmall
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
                                     )
                                 }
                             }
+
+                            if (!isStreamingHere && msg.targetText.isNotBlank()) {
+                                Row(
+                                    Modifier.padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (!isUser && store.target != store.nativeLang && msg.translation.isBlank()) {
+                                        Surface(
+                                            modifier = Modifier.clickable(enabled = !thinking && busyBubbleIdx != idx) {
+                                                busyBubbleIdx = idx
+                                                scope.launch {
+                                                    val tr = AiEngine.translateText(
+                                                        ctx, msg.targetText, store.target, store.nativeLang, store.aiModelId
+                                                    )
+                                                    if (tr.isNotBlank() && idx in messages.indices) {
+                                                        messages[idx] = messages[idx].copy(translation = tr)
+                                                    }
+                                                    busyBubbleIdx = -1
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant
+                                        ) {
+                                            Row(
+                                                Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(Icons.Filled.Translate, contentDescription = null, modifier = Modifier.size(13.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(
+                                                    if (busyBubbleIdx == idx) "Translating…" else "Translate",
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (isUser && msg.coachingNote.isBlank()) {
+                                        Surface(
+                                            modifier = Modifier.clickable(enabled = !thinking && busyBubbleIdx != idx) {
+                                                busyBubbleIdx = idx
+                                                scope.launch {
+                                                    val chk = AiEngine.checkUserSentence(
+                                                        ctx, msg.targetText, "", store.target, store.nativeLang, store.aiModelId
+                                                    )
+                                                    val note = buildString {
+                                                        append(chk.verdict)
+                                                        if (chk.correctedSentence != msg.targetText && chk.correctedSentence.isNotBlank()) {
+                                                            append(": ${chk.correctedSentence}")
+                                                        }
+                                                        if (chk.explanation.isNotBlank()) append(" — ${chk.explanation}")
+                                                    }
+                                                    if (idx in messages.indices) {
+                                                        messages[idx] = messages[idx].copy(coachingNote = note)
+                                                    }
+                                                    busyBubbleIdx = -1
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f)
+                                        ) {
+                                            Row(
+                                                Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.CheckCircle,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(13.dp),
+                                                    tint = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(
+                                                    if (busyBubbleIdx == idx) "Checking…" else "Check grammar",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    }
-                }
-            }
-            if (thinking) {
-                item {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(8.dp)) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Tutor is typing…", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -378,6 +578,8 @@ private fun AiChatTab(store: Store, speaker: Speaker, modifier: Modifier = Modif
 private fun AiCustomLessonTab(
     store: Store,
     speaker: Speaker,
+    hasAi: Boolean,
+    onOpenModelManager: () -> Unit,
     modifier: Modifier = Modifier,
     onStartQuiz: (String, List<Word>) -> Unit
 ) {
@@ -390,7 +592,7 @@ private fun AiCustomLessonTab(
     val quickTopics = listOf(
         "Ordering street food",
         "Airport & luggage",
-        "Tech job interview",
+        "Job interview",
         "Renting an apartment",
         "Doctor appointment",
         "Weekend with friends"
@@ -403,10 +605,18 @@ private fun AiCustomLessonTab(
             fontWeight = FontWeight.Bold
         )
         Text(
-            "Your on-device AI generates fresh words, pronunciations, dialogues & a quiz tailored to your situation.",
+            if (hasAi) "Your on-device AI generates fresh ${languageLabel(store.target)} words, natural dialogues & a quiz tailored to your situation."
+            else "Generates a focused ${languageLabel(store.target)} topic pack from the offline corpus (download AI anytime for any custom topic).",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (!hasAi) {
+            TextButton(onClick = onOpenModelManager) {
+                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Download AI model for unlimited topics")
+            }
+        }
         Spacer(Modifier.height(10.dp))
 
         OutlinedTextField(
@@ -415,7 +625,7 @@ private fun AiCustomLessonTab(
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
-            placeholder = { Text("e.g. Ordering ramen in Kyoto, Business call…") }
+            placeholder = { Text("e.g. Ordering dinner, Business call, Shopping…") }
         )
         Spacer(Modifier.height(8.dp))
         Row(
@@ -430,9 +640,10 @@ private fun AiCustomLessonTab(
 
         Button(
             onClick = {
+                val chosenTopic = topic.trim().ifBlank { quickTopics.first() }
                 generating = true
                 scope.launch {
-                    lesson = AiEngine.generateCustomLesson(ctx, topic, store.target, store.nativeLang, store.aiModelId)
+                    lesson = AiEngine.generateCustomLesson(ctx, chosenTopic, store.target, store.nativeLang, store.aiModelId)
                     generating = false
                 }
             },
@@ -457,7 +668,7 @@ private fun AiCustomLessonTab(
                 Column(Modifier.weight(1f)) {
                     Text(l.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
                     Text(
-                        if (l.fromOnDeviceAi) "✨ Generated by On-Device AI" else "✨ Smart Topic Pack",
+                        if (l.fromOnDeviceAi) "✨ Generated by On-Device AI" else "📚 Smart Topic Pack",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -473,7 +684,7 @@ private fun AiCustomLessonTab(
             Spacer(Modifier.height(8.dp))
 
             l.words.forEach { w ->
-                val main = if (store.target == "en") w.en else w.kana.ifEmpty { w.en }
+                val main = targetTermFor(w, store.target)
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     shape = RoundedCornerShape(14.dp),
@@ -489,7 +700,7 @@ private fun AiCustomLessonTab(
                             Text(w.glossFor(store.nativeLang), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         }
                         FilledIconButton(
-                            onClick = { speak(store, speaker, main, store.target != "en") },
+                            onClick = { speakIn(store, speaker, main, store.target) },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(Icons.Filled.VolumeUp, contentDescription = "Hear", modifier = Modifier.size(16.dp))
@@ -515,7 +726,7 @@ private fun AiCustomLessonTab(
                                     Text(d.gloss, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                            IconButton(onClick = { speak(store, speaker, d.text, store.target != "en") }) {
+                            IconButton(onClick = { speakIn(store, speaker, d.text, store.target) }) {
                                 Icon(Icons.Filled.VolumeUp, contentDescription = "Hear")
                             }
                         }
@@ -539,7 +750,13 @@ private fun AiCustomLessonTab(
 }
 
 @Composable
-private fun AiSentenceCoachTab(store: Store, speaker: Speaker, modifier: Modifier = Modifier) {
+private fun AiSentenceCoachTab(
+    store: Store,
+    speaker: Speaker,
+    hasAi: Boolean,
+    onOpenModelManager: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var sentence by remember { mutableStateOf("") }
@@ -554,11 +771,18 @@ private fun AiSentenceCoachTab(store: Store, speaker: Speaker, modifier: Modifie
             fontWeight = FontWeight.Bold
         )
         Text(
-            "Practice writing in ${languageLabel(store.target)}. Your AI coach fixes grammar, explains why, and suggests natural phrasing.",
+            "Practice writing in ${languageLabel(store.target)}. Your AI coach checks grammar, explains why, and suggests natural phrasing.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(Modifier.height(12.dp))
+        if (!hasAi) {
+            TextButton(onClick = onOpenModelManager) {
+                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Download AI model for full grammar correction")
+            }
+        }
+        Spacer(Modifier.height(10.dp))
 
         OutlinedTextField(
             value = focusWord,
@@ -567,7 +791,7 @@ private fun AiSentenceCoachTab(store: Store, speaker: Speaker, modifier: Modifie
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             label = { Text("Optional focus word") },
-            placeholder = { Text("e.g. although, 食べる, mañana") }
+            placeholder = { Text("Optional word to include…") }
         )
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
@@ -633,7 +857,7 @@ private fun AiSentenceCoachTab(store: Store, speaker: Speaker, modifier: Modifie
                             fontWeight = FontWeight.Bold
                         )
                         FilledIconButton(
-                            onClick = { speak(store, speaker, r.correctedSentence, store.target != "en") },
+                            onClick = { speakIn(store, speaker, r.correctedSentence, store.target) },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(Icons.Filled.VolumeUp, contentDescription = "Hear", modifier = Modifier.size(16.dp))
@@ -661,23 +885,44 @@ private fun AiSentenceCoachTab(store: Store, speaker: Speaker, modifier: Modifie
 
 private fun initialGreeting(target: String, native: String, scenario: String): AiChatMessage {
     val (msg, trans) = when (target) {
-        "ja" -> "こんにちは！きょうは「$scenario」をれんしゅうしましょう。なんでも話してみてください！" to
-            "Hello! Let's practice \"$scenario\" today. Try saying anything!"
-        "es" -> "¡Hola! Practiquemos \"$scenario\" hoy. ¿Cómo estás?" to
-            "Hello! Let's practice \"$scenario\" today. How are you?"
-        "fr" -> "Bonjour ! Pratiquons \"$scenario\" ensemble. Comment ça va ?" to
-            "Hello! Let's practice \"$scenario\" together. How are you?"
-        "de" -> "Hallo! Lass uns heute \"$scenario\" üben. Wie geht es dir?" to
-            "Hello! Let's practice \"$scenario\" today. How are you?"
-        else -> "Hi there! Let's practice \"$scenario\". Go ahead and say your first line!" to ""
+        "ja" -> "こんにちは！「$scenario」をれんしゅうしましょう。なんでも話してみてください！" to
+            "Hello! Let's practice \"$scenario\" together. Try saying anything!"
+        "hi" -> "नमस्ते! आइए आज \"$scenario\" का अभ्यास करें। आप क्या कहना चाहेंगे?" to
+            "Hello! Let's practice \"$scenario\" today. What would you like to say?"
+        "es" -> "¡Hola! Practiquemos \"$scenario\" hoy. ¿Cómo te gustaría empezar?" to
+            "Hello! Let's practice \"$scenario\" today. How would you like to start?"
+        "ar" -> "مرحباً! هيا نتدرب على «$scenario» اليوم. ماذا تود أن تقول؟" to
+            "Hello! Let's practice \"$scenario\" today. What would you like to say?"
+        "fr" -> "Bonjour ! Pratiquons « $scenario » ensemble aujourd'hui. Que voulez-vous dire ?" to
+            "Hello! Let's practice \"$scenario\" together today. What would you like to say?"
+        "de" -> "Hallo! Lass uns heute „$scenario“ üben. Was möchtest du sagen?" to
+            "Hello! Let's practice \"$scenario\" today. What would you like to say?"
+        "bn" -> "নমস্কার! চলুন আজ \"$scenario\" অনুশীলন করি। আপনি কী বলতে চান?" to
+            "Hello! Let's practice \"$scenario\" today. What would you like to say?"
+        "ta" -> "வணக்கம்! இன்று \"$scenario\" பயிற்சி செய்வோம். நீங்கள் என்ன சொல்ல விரும்புகிறீர்கள்?" to
+            "Hello! Let's practice \"$scenario\" today. What would you like to say?"
+        "te" -> "నమస్కారం! ఈరోజు \"$scenario\" ప్రాక్టీస్ చేద్దాం. మీరు ఏం చెప్పాలనుకుంటున్నారు?" to
+            "Hello! Let's practice \"$scenario\" today. What would you like to say?"
+        "ur" -> "السلام علیکم! آئیں آج «$scenario» کی مشق کریں۔ آپ کیا کہنا چاہیں گے؟" to
+            "Hello! Let's practice \"$scenario\" today. What would you like to say?"
+        "kn" -> "ನಮಸ್ಕಾರ! ಇಂದು \"$scenario\" ಅಭ್ಯಾಸ ಮಾಡೋಣ. ನೀವು ಏನು ಹೇಳಲು ಬಯಸುತ್ತೀರಿ?" to
+            "Hello! Let's practice \"$scenario\" today. What would you like to say?"
+        else -> "Hi there! Let's practice \"$scenario\" together. Go ahead and say your first line!" to ""
     }
     return AiChatMessage("assistant", msg, if (native == target) "" else trans)
 }
 
 private fun initialSuggestions(target: String): List<String> = when (target) {
     "ja" -> listOf("こんにちは！元気です。", "コーヒーを一つください。", "駅はどこですか？")
+    "hi" -> listOf("नमस्ते! मैं बिल्कुल ठीक हूँ।", "कृपया एक कॉफ़ी दीजिए।", "स्टेशन कहाँ है?")
     "es" -> listOf("¡Hola! Estoy muy bien.", "Un café, por favor.", "¿Dónde está la estación?")
+    "ar" -> listOf("مرحباً! أنا بخير، شكراً لك.", "قهوة واحدة من فضلك.", "أين تقع المحطة؟")
     "fr" -> listOf("Bonjour ! Ça va bien.", "Un café, s'il vous plaît.", "Où est la gare ?")
     "de" -> listOf("Hallo! Mir geht es gut.", "Einen Kaffee, bitte.", "Wo ist der Bahnhof?")
+    "bn" -> listOf("হ্যালো! আমি ভালো আছি।", "এক কাপ কফি দেবেন, প্লিজ।", "স্টেশনটা কোথায়?")
+    "ta" -> listOf("வணக்கம்! நான் நலமாக இருக்கிறேன்.", "தயவுசெய்து ஒரு காபி கொடுங்கள்.", "ரயில் நிலையம் எங்கே?")
+    "te" -> listOf("నమస్కారం! నేను బాగున్నాను.", "దయచేసి ఒక కాఫీ ఇవ్వండి.", "స్టేషన్ ఎక్కడ ఉంది?")
+    "ur" -> listOf("السلام علیکم! میں ٹھیک ہوں۔", "براہِ کرم ایک کافی دیں۔", "اسٹیشن کہاں ہے؟")
+    "kn" -> listOf("ನಮಸ್ಕಾರ! ನಾನು ಚೆನ್ನಾಗಿದ್ದೇನೆ.", "ದಯವಿಟ್ಟು ಒಂದು ಕಾಫಿ ಕೊಡಿ.", "ರೈಲು ನಿಲ್ದಾಣ ಎಲ್ಲಿದೆ?")
     else -> listOf("Hi! I'd like to order a coffee.", "Could you help me find the station?", "Nice to meet you!")
 }

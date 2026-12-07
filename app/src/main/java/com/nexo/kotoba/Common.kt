@@ -142,3 +142,24 @@ fun wordsForLanguage(lang: String): List<Word> = when (lang) {
     "ja", "en" -> Data.allLessons.filter { it.lang == lang }.flatMap { it.words }
     else -> TargetContent.words(lang)
 }
+
+fun targetTermFor(word: Word, targetLang: String): String = when (targetLang) {
+    "en" -> word.en.trim()
+    "ja" -> word.kana.ifEmpty { word.kanji }.ifEmpty { word.en }.trim()
+    else -> word.kana.ifEmpty { word.en }.trim()
+}
+
+fun greetingForLanguage(code: String): String = when (code) {
+    "ja" -> "こんにちは 👋"
+    "hi" -> "नमस्ते 👋"
+    "es" -> "¡Hola! 👋"
+    "ar" -> "مرحباً 👋"
+    "fr" -> "Bonjour 👋"
+    "de" -> "Hallo 👋"
+    "bn" -> "নমস্কার 👋"
+    "ta" -> "வணக்கம் 👋"
+    "te" -> "నమస్కారం 👋"
+    "ur" -> "السلام علیکم 👋"
+    "kn" -> "ನಮಸ್ಕಾರ 👋"
+    else -> "Hello 👋"
+}

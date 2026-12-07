@@ -103,7 +103,7 @@ fun HomeScreen(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    if (store.target == "ja") "こんにちは 👋" else "Hello 👋",
+                    greetingForLanguage(store.target),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.secondary,
                     fontWeight = FontWeight.Bold

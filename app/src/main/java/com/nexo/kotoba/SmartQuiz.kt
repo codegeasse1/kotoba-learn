@@ -108,7 +108,7 @@ fun SmartQuizSession(
     val scope = rememberCoroutineScope()
     val nativeLang = store.nativeLang
     val installedAi by ModelManager.installedIds.collectAsState()
-    val hasAiModel = installedAi.isNotEmpty() && ModelManager.isArm64Supported()
+    val hasAiModel = installedAi.isNotEmpty() && ModelManager.isSupportedAbi()
 
     var sessionSeed by remember { mutableIntStateOf(0) }
     var loadingQuiz by remember { mutableStateOf(true) }
@@ -588,7 +588,7 @@ fun SmartQuizSession(
                         Spacer(Modifier.height(12.dp))
                         Button(
                             onClick = {
-                                val ok = normQuiz(typedText) == normQuiz(q.expectedAnswer)
+                                val ok = isRecallMatch(typedText, q, targetLang)
                                 submitAnswer(ok, q.word.id)
                             },
                             enabled = typedText.isNotBlank(),
@@ -732,24 +732,46 @@ private fun kindBadge(kind: SmartQuestionKind, ai: Boolean): String {
 
 private fun normQuiz(s: String): String =
     s.trim().lowercase()
-        .replace(Regex("[。、．，.!?！？'\"]"), "")
+        .replace(Regex("[。、．，.!?！？،؟।'\"]"), "")
         .replace(Regex("\\s+"), " ")
         .trim()
 
+private fun isRecallMatch(typed: String, q: SmartQuestion, targetLang: String): Boolean {
+    val n = normQuiz(typed)
+    if (n.isEmpty()) return false
+    if (n == normQuiz(q.expectedAnswer)) return true
+    val candidates = buildList {
+        if (targetLang == "ja") {
+            if (q.word.kana.isNotBlank()) add(q.word.kana)
+            if (q.word.kanji.isNotBlank()) add(q.word.kanji)
+        }
+        if (q.word.romaji.isNotBlank()) add(q.word.romaji)
+    }
+    return candidates.any { normQuiz(it) == n }
+}
+
 private fun tokenizeForBuilder(sentence: String, lang: String): List<String> {
-    val clean = sentence.trim().trimEnd('.', '!', '?', '。', '！', '？')
+    val clean = sentence.trim().trimEnd('.', '!', '?', '。', '！', '？', '।', '؟')
+    if (clean.isBlank()) return emptyList()
     if (lang == "ja") {
         val spaces = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (spaces.size >= 3) return spaces
-        // Split Japanese sentence into natural 2-4 char chunks when unspaced
+        // Split Japanese sentence on natural phrase/particle boundaries only — never chop mid-word
+        val particles = setOf('は', 'が', 'を', 'に', 'で', 'へ', 'と', 'も', 'の', 'か', '、')
         val chunks = mutableListOf<String>()
-        var i = 0
-        while (i < clean.length) {
-            val step = if (i + 3 <= clean.length) 3 else clean.length - i
-            chunks.add(clean.substring(i, i + step))
-            i += step
+        val cur = StringBuilder()
+        for (idx in clean.indices) {
+            val ch = clean[idx]
+            cur.append(ch)
+            val remaining = clean.length - 1 - idx
+            if (ch in particles && cur.length >= 2 && remaining >= 2) {
+                chunks.add(cur.toString().trim('、'))
+                cur.setLength(0)
+            }
         }
-        return if (chunks.size >= 2) chunks else listOf(clean)
+        if (cur.isNotEmpty()) chunks.add(cur.toString())
+        val nonBlank = chunks.filter { it.isNotBlank() }
+        return if (nonBlank.size >= 3) nonBlank else listOf(clean)
     }
     return clean.split(Regex("\\s+")).filter { it.isNotBlank() }
 }
@@ -773,11 +795,7 @@ private suspend fun buildSmartQuiz(
 
     val out = mutableListOf<SmartQuestion>()
     picked.forEachIndexed { idx, w ->
-        val term = when (targetLang) {
-            "ja" -> w.kana.ifEmpty { w.en }
-            "en" -> w.en
-            else -> w.kana.ifEmpty { w.en }
-        }
+        val term = targetTermFor(w, targetLang)
         val kind = when (idx % 5) {
             0 -> SmartQuestionKind.CONTEXT_CLOZE
             1 -> SmartQuestionKind.SENTENCE_BUILDER
@@ -793,10 +811,17 @@ private suspend fun buildSmartQuiz(
                 } else {
                     LinguisticEngine.buildClozeItem(w, targetLang, nativeLang)
                 }
-                val distractors = pool.filter { it.id != w.id }.shuffled(rnd).take(3)
-                    .map { d -> if (targetLang == "en") d.en else d.kana.ifEmpty { d.en } }
+                val distractors = pool
+                    .asSequence()
+                    .filter { it.id != w.id }
+                    .map { targetTermFor(it, targetLang) }
+                    .filter { it.isNotBlank() && !it.equals(term, ignoreCase = true) }
+                    .distinct()
+                    .toList()
+                    .shuffled(rnd)
+                    .take(3)
                 val opts = (distractors + term).distinct().shuffled(rnd)
-                if (opts.size >= 2) {
+                if (cloze != null && opts.size >= 2) {
                     out.add(
                         SmartQuestion(
                             kind = SmartQuestionKind.CONTEXT_CLOZE,
@@ -812,11 +837,13 @@ private suspend fun buildSmartQuiz(
                             isAiGenerated = cloze.fromOnDeviceAi
                         )
                     )
+                } else {
+                    out.add(buildMeaningQuestion(w, pool, targetLang, nativeLang, rnd))
                 }
             }
 
             SmartQuestionKind.SENTENCE_BUILDER -> {
-                val ex = LinguisticEngine.richExamplesForWord(w, targetLang, nativeLang, randomize = true).firstOrNull()
+                val ex = LinguisticEngine.realExamplesForWord(w, targetLang, nativeLang, randomize = true).firstOrNull()
                 val sentence = ex?.text ?: ""
                 val tokens = tokenizeForBuilder(sentence, targetLang)
                 if (tokens.size in 3..9) {
@@ -827,7 +854,7 @@ private suspend fun buildSmartQuiz(
                             word = w,
                             promptTitle = "Build the sentence",
                             promptBody = ex?.gloss?.ifBlank { w.glossFor(nativeLang) } ?: w.glossFor(nativeLang),
-                            hint = "Uses \"$term\"",
+                            hint = "Includes \"$term\"",
                             audioText = sentence,
                             expectedAnswer = joinTokens(tokens, targetLang),
                             scrambledTokens = shuffled,
@@ -835,25 +862,32 @@ private suspend fun buildSmartQuiz(
                         )
                     )
                 } else {
-                    // Fallback to meaning recall if sentence wasn't splittable
                     out.add(buildMeaningQuestion(w, pool, targetLang, nativeLang, rnd))
                 }
             }
 
             SmartQuestionKind.LISTENING_CHOICE -> {
-                val ex = LinguisticEngine.richExamplesForWord(w, targetLang, nativeLang, randomize = true).firstOrNull()
-                val audio = if (ex != null && ex.text.length < 70) ex.text else term
+                val ex = LinguisticEngine.realExamplesForWord(w, targetLang, nativeLang, randomize = true).firstOrNull()
+                val audio = if (ex != null && ex.text.length < 75) ex.text else term
                 val correctGloss = w.glossFor(nativeLang)
-                val distractors = pool.filter { it.id != w.id }.shuffled(rnd).take(3).map { it.glossFor(nativeLang) }
+                val distractors = pool
+                    .asSequence()
+                    .filter { it.id != w.id }
+                    .map { it.glossFor(nativeLang) }
+                    .filter { it.isNotBlank() && !it.equals(correctGloss, ignoreCase = true) }
+                    .distinct()
+                    .toList()
+                    .shuffled(rnd)
+                    .take(3)
                 val opts = (distractors + correctGloss).distinct().shuffled(rnd)
                 if (opts.size >= 2) {
                     out.add(
                         SmartQuestion(
                             kind = SmartQuestionKind.LISTENING_CHOICE,
                             word = w,
-                            promptTitle = "Listening comprehension — tap Hear & match the word",
+                            promptTitle = "Listening comprehension — tap Listen & match the meaning",
                             promptBody = "",
-                            hint = if (audio != term) "Listen for \"$term\"" else "",
+                            hint = w.romaji.ifBlank { w.ipa }.ifBlank { "Starts with '${term.take(1)}…'" },
                             audioText = audio,
                             options = opts,
                             correctIndex = opts.indexOf(correctGloss),
@@ -861,6 +895,8 @@ private suspend fun buildSmartQuiz(
                             fullSentence = audio
                         )
                     )
+                } else {
+                    out.add(buildMeaningQuestion(w, pool, targetLang, nativeLang, rnd))
                 }
             }
 
@@ -909,9 +945,16 @@ private fun buildMeaningQuestion(
     nativeLang: String,
     rnd: Random
 ): SmartQuestion {
-    val term = if (targetLang == "en") w.en else w.kana.ifEmpty { w.en }
-    val distractors = pool.filter { it.id != w.id }.shuffled(rnd).take(3)
-        .map { if (targetLang == "en") it.en else it.kana.ifEmpty { it.en } }
+    val term = targetTermFor(w, targetLang)
+    val distractors = pool
+        .asSequence()
+        .filter { it.id != w.id }
+        .map { targetTermFor(it, targetLang) }
+        .filter { it.isNotBlank() && !it.equals(term, ignoreCase = true) }
+        .distinct()
+        .toList()
+        .shuffled(rnd)
+        .take(3)
     val opts = (distractors + term).distinct().shuffled(rnd)
     return SmartQuestion(
         kind = SmartQuestionKind.MEANING_TO_TARGET,

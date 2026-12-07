@@ -413,14 +413,14 @@ private fun DictInspectorSheet(
             subLine = if (isJa) listOfNotNull(w.romaji.ifEmpty { null }, w.kanji.ifEmpty { null }).joinToString(" · ") else w.ipa
             glossText = w.glossFor(store.nativeLang)
             audioText = headword
-            entryLang = w.lang
+            entryLang = if (w.lang != "ja" && w.lang != "en") w.lang else if (isJa) "ja" else "en"
             posLabel = ""
             matchedAppWord = w
         }
     }
 
     val installedAi by ModelManager.installedIds.collectAsState()
-    val hasModel = installedAi.isNotEmpty() && ModelManager.isArm64Supported()
+    val hasModel = installedAi.isNotEmpty() && ModelManager.isSupportedAbi()
     val verbInfo = remember(headword) { if (entryLang == "en") LinguisticEngine.findVerb(headword) else null }
     val kanjiInfo = remember(headword) { if (entryLang == "ja") LinguisticEngine.kanjiBreakdown(headword) else emptyList() }
     var insight by remember(headword, entryLang, store.nativeLang) {
